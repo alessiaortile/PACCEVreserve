@@ -303,239 +303,239 @@ def load_ev_model_parameters(
 # LDP: randomized-response estimator
 # ============================================================================
 
-def estimate_arrival_rate_ldp(
-    rr_matrix: np.ndarray,
-    privatized_arrival_rate: np.ndarray,
-    states: list[Tuple[int, int]],
-    epsilon: float,
-    n_days: int = 1,
-    max_iter: int = 50,
-    tolerance: float = 1e-6,
-    regularization: float = 1e-10,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Estimate true arrival rates from randomized-response observations.
+# def estimate_arrival_rate_ldp(
+#     rr_matrix: np.ndarray,
+#     privatized_arrival_rate: np.ndarray,
+#     states: list[Tuple[int, int]],
+#     epsilon: float,
+#     n_days: int = 1,
+#     max_iter: int = 50,
+#     tolerance: float = 1e-6,
+#     regularization: float = 1e-10,
+# ) -> Tuple[np.ndarray, np.ndarray]:
+#     """
+#     Estimate true arrival rates from randomized-response observations.
 
-    A non-negative iteratively reweighted generalized least-squares
-    problem is solved independently for each time step.
+#     A non-negative iteratively reweighted generalized least-squares
+#     problem is solved independently for each time step.
 
-    Parameters
-    ----------
-    rr_matrix:
-        Randomized-response transition matrix.
-    privatized_arrival_rate:
-        Observed privatized rates with shape ``(n_states, T)``.
-    n_days:
-        Number of independent observation days.
-    max_iter:
-        Maximum number of reweighting iterations.
-    tolerance:
-        Relative convergence tolerance.
-    regularization:
-        Small numerical stabilization constant.
+#     Parameters
+#     ----------
+#     rr_matrix:
+#         Randomized-response transition matrix.
+#     privatized_arrival_rate:
+#         Observed privatized rates with shape ``(n_states, T)``.
+#     n_days:
+#         Number of independent observation days.
+#     max_iter:
+#         Maximum number of reweighting iterations.
+#     tolerance:
+#         Relative convergence tolerance.
+#     regularization:
+#         Small numerical stabilization constant.
 
-    Returns
-    -------
-    tuple
-        Estimated arrival rates and their covariance matrices.
-    """
-    rr_matrix = np.asarray(rr_matrix,dtype=float)
+#     Returns
+#     -------
+#     tuple
+#         Estimated arrival rates and their covariance matrices.
+#     """
+#     rr_matrix = np.asarray(rr_matrix,dtype=float)
 
-    privatized_arrival_rate = np.asarray(privatized_arrival_rate,dtype=float)
+#     privatized_arrival_rate = np.asarray(privatized_arrival_rate,dtype=float)
 
-    n_states, n_time_steps = privatized_arrival_rate.shape
+#     n_states, n_time_steps = privatized_arrival_rate.shape
 
-    lambda_hat = np.zeros((n_states, n_time_steps),dtype=float)
+#     lambda_hat = np.zeros((n_states, n_time_steps),dtype=float)
 
-    covariance = np.zeros((n_time_steps, n_states, n_states),dtype=float)
-    print(f"Conditoning rr_matrix for epsilon={epsilon:.2f}: {np.linalg.cond(rr_matrix):.2e}, ")
+#     covariance = np.zeros((n_time_steps, n_states, n_states),dtype=float)
+#     print(f"Conditoning rr_matrix for epsilon={epsilon:.2f}: {np.linalg.cond(rr_matrix):.2e}, ")
 
 
-    for time_index in range(n_time_steps):
+#     for time_index in range(n_time_steps):
 
-        observations = privatized_arrival_rate[:,time_index]
+#         observations = privatized_arrival_rate[:,time_index]
 
-        # --------------------------------------------------------------
-        # Initial non-negative estimate
-        # --------------------------------------------------------------
-        try:
-            estimate, *_ = nnls(
-                rr_matrix,
-                observations,
-            )
-        except RuntimeError:
-            estimate = nnls_stable(
-                rr_matrix,
-                observations,
-            )
+#         # --------------------------------------------------------------
+#         # Initial non-negative estimate
+#         # --------------------------------------------------------------
+#         try:
+#             estimate, *_ = nnls(
+#                 rr_matrix,
+#                 observations,
+#             )
+#         except RuntimeError:
+#             estimate = nnls_stable(
+#                 rr_matrix,
+#                 observations,
+#             )
 
-        estimate = np.clip(
-           estimate,
-           1e-8,
-           None,
-        )
+#         estimate = np.clip(
+#            estimate,
+#            1e-8,
+#            None,
+#         )
 
-        # --------------------------------------------------------------
-        # Iteratively reweighted non-negative GLS
-        # --------------------------------------------------------------
-        for _ in range(max_iter):
+#         # --------------------------------------------------------------
+#         # Iteratively reweighted non-negative GLS
+#         # --------------------------------------------------------------
+#         for _ in range(max_iter):
 
-            expected_private_count = (
-                rr_matrix @ estimate
-            )
+#             expected_private_count = (
+#                 rr_matrix @ estimate
+#             )
 
-            observation_covariance = (
-                np.diag(expected_private_count)
-                / n_days
-            )
+#             observation_covariance = (
+#                 np.diag(expected_private_count)
+#                 / n_days
+#             )
 
-            condition_number = np.linalg.cond(
-                observation_covariance
-            )
+#             condition_number = np.linalg.cond(
+#                 observation_covariance
+#             )
 
-            regularization_value = max(
-                regularization,
-                regularization
-                * condition_number
-                / 1e6,
-            )
+#             regularization_value = max(
+#                 regularization,
+#                 regularization
+#                 * condition_number
+#                 / 1e6,
+#             )
 
-            regularized_covariance = (
-                observation_covariance
-                + regularization_value
-                * np.eye(n_states)
-            )
+#             regularized_covariance = (
+#                 observation_covariance
+#                 + regularization_value
+#                 * np.eye(n_states)
+#             )
 
-            try:
-                weighting_matrix = np.linalg.inv(
-                    regularized_covariance
-                )
-            except np.linalg.LinAlgError:
-                weighting_matrix = np.linalg.pinv(
-                    regularized_covariance
-                )
+#             try:
+#                 weighting_matrix = np.linalg.inv(
+#                     regularized_covariance
+#                 )
+#             except np.linalg.LinAlgError:
+#                 weighting_matrix = np.linalg.pinv(
+#                     regularized_covariance
+#                 )
 
-            # Cholesky factor used to formulate weighted least squares.
-            weighting_sqrt = np.linalg.cholesky(
-                weighting_matrix
-                + regularization_value
-                * np.eye(n_states)
-            )
+#             # Cholesky factor used to formulate weighted least squares.
+#             weighting_sqrt = np.linalg.cholesky(
+#                 weighting_matrix
+#                 + regularization_value
+#                 * np.eye(n_states)
+#             )
 
-            weighted_matrix = (
-                weighting_sqrt.T @ rr_matrix
-            )
+#             weighted_matrix = (
+#                 weighting_sqrt.T @ rr_matrix
+#             )
 
-            weighted_observations = (
-                weighting_sqrt.T @ observations
-            )
+#             weighted_observations = (
+#                 weighting_sqrt.T @ observations
+#             )
 
-            try:
-                new_estimate, *_ = nnls(
-                    weighted_matrix,
-                    weighted_observations,
-                )
-            except RuntimeError:
-                new_estimate = nnls_stable(
-                    weighted_matrix,
-                    weighted_observations,
-                )
+#             try:
+#                 new_estimate, *_ = nnls(
+#                     weighted_matrix,
+#                     weighted_observations,
+#                 )
+#             except RuntimeError:
+#                 new_estimate = nnls_stable(
+#                     weighted_matrix,
+#                     weighted_observations,
+#                 )
 
-            new_estimate = np.clip(
-               new_estimate,
-               1e-8,
-               None,
-            )
+#             new_estimate = np.clip(
+#                new_estimate,
+#                1e-8,
+#                None,
+#             )
 
-            relative_change = (
-                np.linalg.norm(new_estimate - estimate)/
-                (np.linalg.norm(estimate) + 1e-12)
-            )
+#             relative_change = (
+#                 np.linalg.norm(new_estimate - estimate)/
+#                 (np.linalg.norm(estimate) + 1e-12)
+#             )
 
-            estimate = new_estimate
-            if relative_change < tolerance:
-                break
+#             estimate = new_estimate
+#             if relative_change < tolerance:
+#                 break
 
-        # --------------------------------------------------------------
-        # Covariance of the final estimator
-        # --------------------------------------------------------------
+#         # --------------------------------------------------------------
+#         # Covariance of the final estimator
+#         # --------------------------------------------------------------
         
-        expected_private_count = (rr_matrix @ estimate)
-        observation_covariance = (np.diag(expected_private_count)/ n_days)
-        condition_number = np.linalg.cond(observation_covariance)
+#         expected_private_count = (rr_matrix @ estimate)
+#         observation_covariance = (np.diag(expected_private_count)/ n_days)
+#         condition_number = np.linalg.cond(observation_covariance)
 
-        regularization_value = max(regularization,
-            regularization* condition_number/ 1e6,
-        )
+#         regularization_value = max(regularization,
+#             regularization* condition_number/ 1e6,
+#         )
 
-        regularized_covariance = (
-            observation_covariance + regularization_value * np.eye(n_states)
-        )
+#         regularized_covariance = (
+#             observation_covariance + regularization_value * np.eye(n_states)
+#         )
 
-        try:
-            weighting_matrix = np.linalg.inv(
-                regularized_covariance
-            )
-        except np.linalg.LinAlgError:
-            weighting_matrix = np.linalg.pinv(
-                regularized_covariance
-            )
+#         try:
+#             weighting_matrix = np.linalg.inv(
+#                 regularized_covariance
+#             )
+#         except np.linalg.LinAlgError:
+#             weighting_matrix = np.linalg.pinv(
+#                 regularized_covariance
+#             )
 
-        information_matrix = (
-            rr_matrix.T
-            @ weighting_matrix
-            @ rr_matrix
-            + regularization_value
-            * np.eye(n_states)
-        )
+#         information_matrix = (
+#             rr_matrix.T
+#             @ weighting_matrix
+#             @ rr_matrix
+#             + regularization_value
+#             * np.eye(n_states)
+#         )
 
-        try:
-            estimator_covariance = np.linalg.inv(
-                information_matrix
-            )
-        except np.linalg.LinAlgError:
-            estimator_covariance = np.linalg.pinv(
-                information_matrix
-            )
+#         try:
+#             estimator_covariance = np.linalg.inv(
+#                 information_matrix
+#             )
+#         except np.linalg.LinAlgError:
+#             estimator_covariance = np.linalg.pinv(
+#                 information_matrix
+#             )
 
-        lambda_hat[:,time_index] = estimate
+#         lambda_hat[:,time_index] = estimate
 
-        covariance[time_index] = 0.5 * (
-            estimator_covariance
-            + estimator_covariance.T
-        )
+#         covariance[time_index] = 0.5 * (
+#             estimator_covariance
+#             + estimator_covariance.T
+#         )
 
-        if time_index % 5 == 0:
-            plt.figure(figsize=(8, 6))
-            plt.imshow(
-                estimator_covariance,
-                aspect="auto",
-                interpolation="nearest",
-                cmap="viridis",
-            )
-            plt.colorbar(label="Estimator covariance")
-            plt.xlabel("State index")
-            plt.ylabel("State index")
-            plt.title(f"Estimator covariance (time index {time_index})")
-            plt.tight_layout()
-            plt.savefig(f"ec_hm_{time_index}_{epsilon}.png", dpi=300)
-            plt.close()
+#         if time_index % 5 == 0:
+#             plt.figure(figsize=(8, 6))
+#             plt.imshow(
+#                 estimator_covariance,
+#                 aspect="auto",
+#                 interpolation="nearest",
+#                 cmap="viridis",
+#             )
+#             plt.colorbar(label="Estimator covariance")
+#             plt.xlabel("State index")
+#             plt.ylabel("State index")
+#             plt.title(f"Estimator covariance (time index {time_index})")
+#             plt.tight_layout()
+#             plt.savefig(f"ec_hm_{time_index}_{epsilon}.png", dpi=300)
+#             plt.close()
 
         
             
 
-    isflex = 0
-    isbulk = 0
-    print(f"Total states: {n_states}, Total time steps: {n_time_steps}")
-    for time_index in range(n_time_steps):
-        for state_index in range(n_states):
-            if lambda_hat[state_index, time_index] <= 1e-8:
-                #print(f"Zero arrival rate at time step {time_index}, state {states[state_index]}: {lambda_hat[state_index, time_index]}")
-                isflex = isflex + 1 if (states[state_index][1] > 0 and states[state_index][0] > 0) else 0
-                isbulk = isbulk + 1 if (states[state_index][0] == 0 or states[state_index][1] == 0) else 0
+#     isflex = 0
+#     isbulk = 0
+#     print(f"Total states: {n_states}, Total time steps: {n_time_steps}")
+#     for time_index in range(n_time_steps):
+#         for state_index in range(n_states):
+#             if lambda_hat[state_index, time_index] <= 1e-8:
+#                 #print(f"Zero arrival rate at time step {time_index}, state {states[state_index]}: {lambda_hat[state_index, time_index]}")
+#                 isflex = isflex + 1 if (states[state_index][1] > 0 and states[state_index][0] > 0) else 0
+#                 isbulk = isbulk + 1 if (states[state_index][0] == 0 or states[state_index][1] == 0) else 0
             
-    print(f"Flex state count: {isflex}, Bulk state count: {isbulk} ratio {isflex/(isflex+isbulk):.2f}")
-    return lambda_hat, covariance
+#     print(f"Flex state count: {isflex}, Bulk state count: {isbulk} ratio {isflex/(isflex+isbulk):.2f}")
+#     return lambda_hat, covariance
 
 
 def compute_predictive_arrival_covariance_ldp(
@@ -557,22 +557,26 @@ def compute_predictive_arrival_covariance_ldp(
     np.ndarray
         Predictive arrival covariance for each time step.
     """
-    _, n_time_steps = lambda_hat.shape
+    n_states, n_time_steps = lambda_hat.shape
 
-    predictive_covariance = np.zeros_like(
-        Sigma_lambda,
+    predictive_covariance = np.zeros(
+        (n_time_steps, n_states, n_states),
         dtype=float,
     )
+
+    print(f"sigma lambda shape: {Sigma_lambda.shape}, lambda_hat shape: {lambda_hat.shape}")
 
     for time_index in range(n_time_steps):
 
         poisson_covariance = np.diag(
             lambda_hat[:, time_index]
         )
+        
+        Sigma_lambda_t = np.diag(Sigma_lambda[:,time_index])
 
         predictive_covariance[time_index] = (
             poisson_covariance
-            + Sigma_lambda[time_index]
+            + Sigma_lambda_t
         )
 
     return predictive_covariance
@@ -658,8 +662,8 @@ def estimate_arrival_rate_from_records(
         # daily average reported counts
         observed_bits = (
             observed_bits_daily
-            #.mean(axis=0)
-            .sum(axis=0)
+            .mean(axis=0)
+            #.sum(axis=0)
             .T
         )
         print(
@@ -721,13 +725,18 @@ def estimate_arrival_rate_from_records(
     # ------------------------------------------------------------------
     if privacy_mechanism == "LDP":
 
+        # lambda_hat, Sigma_lambda, projection_error = (
+        #     estimate_arrival_rate_oue(
+        #         observed_bits=observed_bits,
+        #         epsilon=epsilon,
+        #         n_days=n_days,
+        #     )
+        # )
         lambda_hat, Sigma_lambda, projection_error = (
-            estimate_arrival_rate_oue(
-                observed_bits=observed_bits,
-                epsilon=epsilon,
-                n_days=n_days,
-            )
+            estimate_rates_ldp(observed_bits,n_days)
         )
+
+        print(f"Estimated arrival rates with shape {lambda_hat.shape}")
 
         Sigma_tilde_a = (
             compute_predictive_arrival_covariance_ldp(
@@ -755,11 +764,11 @@ def estimate_arrival_rate_from_records(
 
     return observed_arrival_rate, states
 
-def estimate_arrival_rate_oue(
-    observed_bits: np.ndarray,
-    epsilon: float,
-    n_days: int,
-) -> Tuple[np.ndarray, np.ndarray]:
+# def estimate_arrival_rate_oue(
+#     observed_bits: np.ndarray,
+#     epsilon: float,
+#     n_days: int,
+# ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Estimate arrival rates from OUE reports.
 
@@ -913,6 +922,15 @@ def estimate_arrival_rate_oue(
 
     return lambda_hat, covariance, projection_error
 
+def estimate_rates_ldp(announced: np.ndarray,D: int):
+    """Plain sample mean of announced arrivals and its covariance diagonal.
+
+    Returns mu_hat with shape (n_states, T) and var_hat = mu_hat / D.
+    No clipping and no bias term are needed.
+    """
+    #D = announced.shape[0]
+    mu_hat = announced
+    return mu_hat, mu_hat / D, None
 
 # ============================================================================
 # CDP estimator
@@ -1008,7 +1026,7 @@ def estimate_arrival_rate_cdp(
     # Average over historical days and Add noise
     # ------------------------------------------------------------------
     noise = sample_discrete_laplace(rng=rng,q=q,size=(n_states, n_time_steps),)
-    raw_lambda = np.mean(daily_arrivals,axis=0) + noise
+    raw_lambda = (daily_arrivals.sum(axis=0) + noise) / n_days
 
     # ------------------------------------------------------------------
     # Non-negative plug-in estimator
@@ -1021,13 +1039,9 @@ def estimate_arrival_rate_cdp(
     # Estimator covariance
     # ------------------------------------------------------------------
     Sigma_lambda = [
-        (
-            np.diag(lambda_hat[:, time_index])
-            + noise_variance
-            * np.eye(n_states)
-        )
-        / n_days
-        for time_index in range(n_time_steps)
+        np.diag(lambda_hat[:, t]) / n_days
+        + noise_variance / n_days**2 * np.eye(n_states)
+        for t in range(n_time_steps)
     ]
 
     # ------------------------------------------------------------------

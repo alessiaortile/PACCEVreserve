@@ -59,9 +59,11 @@ METHOD_PATTERNS = {
     "CDP80":    f"{PREFIX}_eps*_100_CDP_0.8_x.csv",
     "CDP90":    f"{PREFIX}_eps*_100_CDP_0.9.csv",
     "CDP90nB":  f"{PREFIX}_eps*_100_CDPnB_0.9.csv",
+    "CDP90nCB": f"{PREFIX}_eps*_100_CDPnCB_0.9.csv",
     "CDP_NoPE": f"{PREFIX}_eps*_100_CDP_NoPP.csv",
     "LDP":      f"{PREFIX}_eps*_100_LDP_0.9.csv",
     "LDPnB":    f"{PREFIX}_eps*_100_LDPnB_0.9.csv",
+    "LDPnCB":   f"{PREFIX}_eps*_100_LDPnCB_0.9.csv",
 }
 
 EXTRA_FILES = {
@@ -287,7 +289,7 @@ def pm_table(agg, metric, scale=1.0, fmt="{:.1f}"):
 # --------------------------------------------------------------------------
 COLORS = {
     # CDP: purple family, dark -> mid -> light
-    "CDP90": "#6A3D9A", "CDP90nB": "#e7298a", "CDP90nCB": "#e7298a", 
+    "CDP90": "#6A3D9A", "CDP90nB": "#e7298a", "CDP90nCB": "#0255d9", 
     "LDP": "#7CAE00", "LDPnB": "#ae9a00", "LDPnCB": "#005931",
 
     # Standalone, clearly outside both families
@@ -301,10 +303,10 @@ MARKERS = {
 }
 LABELS = {
     "CDP90": "CDP",
-    "CDP90nB": "CDP-nB","CDP90nCB": "CDP-nCB", "NPE": "NPE P90",
+    "CDP90nB": "CDP-nB","CDP90nCB": "CDP-nCB", "NPE": "NPE",
     "LDP": "LDP", "LDPnB": "LDP-nB","LDPnCB": "LDP-nCB", "Oracle": "Oracle",
 }
-METHOD_ORDER = ["NPE","CDP90", "CDP90nB",  "LDP", "LDPnB", "CDP60", "CDP80"] #"Oracle",
+METHOD_ORDER = ["NPE","CDP90", "CDP90nB", "CDP90nCB", "LDP", "LDPnB", "LDPnCB", ] #"Oracle",
 
 
 def set_style():
@@ -333,14 +335,14 @@ def draw_bands(ax, x, y, noise, test, color, log=False, ymax=None):
     if ymax is not None:  # e.g. probabilities cannot exceed 100 %
         hi_n, hi_t = np.minimum(hi_n, ymax), np.minimum(hi_t, ymax)
     ax.fill_between(x, lo_n, hi_n, color=color, alpha=0.22, lw=0)
-    ax.plot(x, hi_t, color=color, ls=":", lw=1.0, alpha=0.8)
-    ax.plot(x, lo_t, color=color, ls=":", lw=1.0, alpha=0.8)
+    ax.plot(x, hi_t, color=color, ls="--", lw=1.0, alpha=0.8)
+    ax.plot(x, lo_t, color=color, ls="--", lw=1.0, alpha=0.8)
 
 
 def band_handles(z):
     return [
-        Patch(facecolor="grey", alpha=0.3, label=f"Privacy-noise spread (±{z:g}σ)"),
-        Line2D([0], [0], color="grey", ls=":", lw=1.0, label=f"Test-day spread (±{z:g}σ)"),
+        Patch(facecolor="grey", alpha=0.3, label=f"Privacy-noise spread"),
+        Line2D([0], [0], color="grey", ls="--", lw=1.0, label=f"Test-day spread"),
     ]
 
 
@@ -348,7 +350,7 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
     """Methods as lines, eps on x, three stacked metrics."""
     metrics = [
         #("total_bid_kw", "Bid volume", "[MW]", True),
-        ("objective_value", "Objective", "[€/day]", True),
+        ("objective_value", "Profit", "[€/day]", True),
         ("empirical_feasibility", "Success", "[%]", False),
     ]
     methods = [m for m in METHOD_ORDER if m in set(agg["method"])]
@@ -363,14 +365,14 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
         else:
             scale = 1.0
         ref = agg[(agg["eps"] >= NO_PRIVACY_EPS)]
-        # oracle = ref[ref["method"] == "Oracle"]
-        # if pct_oracle and can_norm and not oracle.empty:
-        #     scale = 100.0 / float(oracle.iloc[0][f"{metric}_mean"])
-        #     unit = "[% of oracle]"
+        oracle = ref[ref["method"] == "Oracle"]
+        if pct_oracle and can_norm and not oracle.empty:
+            scale = 100.0 / float(oracle.iloc[0][f"{metric}_mean"])
+            unit = "[% of oracle]"
 
-        # if not oracle.empty:
-        #     ax.axhline(float(oracle.iloc[0][f"{metric}_mean"]) * scale,
-        #                color=COLORS["Oracle"], ls="--", lw=1.5, label="Oracle")
+        if not oracle.empty:
+            ax.axhline(float(oracle.iloc[0][f"{metric}_mean"]) * scale,
+                       color=COLORS["Oracle"], ls="-", lw=1.5, label="Oracle")
 
         NPE = ref[ref["method"] == "NPE"]
         if not NPE.empty:
@@ -410,8 +412,8 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
 
     h, l = axes[0].get_legend_handles_labels()
     fig.legend(h + band_handles(z), l + [x.get_label() for x in band_handles(z)],
-               loc="upper center", ncol=3, bbox_to_anchor=(0.512, 1.01), frameon=True,
-               fontsize=11)
+               loc="upper center", ncol=3, bbox_to_anchor=(0.512, 1.02), frameon=False,
+               fontsize=10.5)
     fig.align_ylabels(axes)
     fig.subplots_adjust(top=0.90)
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})):
@@ -498,125 +500,23 @@ def print_negative_flow_table(agg, eps_list):
 
 
 
-# def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
-#     """One panel per eps, stacked vertically. Every panel has its own y-range and
-#     its height is proportional to that range (same inches per % point).
-#     The average bid volume is drawn on a right axis over the full panel height."""
-#     sub = hourly_agg[hourly_agg["method"] == method]
-#     eps_here = sorted([e for e in sub["eps"].unique()
-#                        if (e==8.0 or e==2.0 or e==0.5) and (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True)
-#     if not eps_here:
-#         return
-
-#     BID_COLOR = "0.30"
-
-#     # one common right-axis range for all panels of this figure
-#     sub_e = sub[sub["eps"].isin(eps_here)]
-#     bid_top = float(np.nanmax((sub_e["bid_mean"] + z * sub_e["bid_noise_std"].fillna(0)).to_numpy()))
-#     bid_top = bid_top * 1.08 if bid_top > 0 else 1.0
-#     print(f"Max bid volume: {bid_top:.2f} kW")
-
-#     # ---- 1) data and independent y-range per panel ----
-#     data, ylims = {}, {}
-#     for e in eps_here:
-#         d = sub[sub["eps"] == e].sort_values("hour")
-#         y = d["success_mean"].to_numpy() * 100
-#         noise = z * d["noise_std"].fillna(0).to_numpy() * 100
-#         test = z * d["test_std"].fillna(0).to_numpy() * 100
-#         by = d["bid_mean"].to_numpy()
-#         bn = z * d["bid_noise_std"].fillna(0).to_numpy()
-#         data[e] = (d["hour"].to_numpy(), y, noise, test, by, bn)
-#         low = np.min(np.clip(y - np.maximum(noise, test), 0, 100))
-#         ylims[e] = (min(58, max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
-
-#     # ---- 2) layout in inches ----
-#     in_per_pct = 0.024
-#     h_min = 0.9
-#     ax_w = 3.5
-#     gap_in = 0.28
-#     left_in, right_in = 0.55, 0.6      # room on the right for the bid axis
-#     bottom_in = 0.45
-#     top_in = 1.0                       # suptitle + legend + first panel title
-
-#     heights = [max(h_min, in_per_pct * (ylims[e][1] - ylims[e][0])) for e in eps_here]
-
-#     min_stack = 1.7
-#     stack = sum(heights) + gap_in * (len(eps_here) - 1)
-#     if stack < min_stack:
-#         scale = (min_stack - gap_in * (len(eps_here) - 1)) / sum(heights)
-#         heights = [h * scale for h in heights]
-#         stack = min_stack
-#     fig_w = ax_w + left_in + right_in
-#     fig_h = sum(heights) + gap_in * (len(eps_here) - 1) + bottom_in + top_in
-#     fig = plt.figure(figsize=(fig_w, fig_h))
-
-#     color = COLORS[method]
-#     axes, top = [], fig_h - top_in
-#     for i, (e, hgt) in enumerate(zip(eps_here, heights)):
-#         bottom = top - hgt
-#         ax = fig.add_axes([left_in / fig_w, bottom / fig_h, ax_w / fig_w, hgt / fig_h],
-#                           sharex=axes[0] if axes else None)
-#         top = bottom - gap_in
-#         axes.append(ax)
-
-#         h, y, noise, test, by, bn = data[e]
-#         ax.plot(h, y, color=color, lw=2)
-#         ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
-#                         color=color, alpha=0.22, lw=0)
-#         ax.plot(h, np.clip(y + test, 0, 100), color=color, ls="--", lw=1.0)
-#         ax.plot(h, np.clip(y - test, 0, 100), color=color, ls="--", lw=1.0)
-#         ax.axhline(target * 100, color="red", lw=1, ls="--", alpha=1)
-#         ax.set_ylim(*ylims[e])
-#         ax.set_title("No privacy" if e >= NO_PRIVACY_EPS else rf"$\epsilon={e:g}$", pad=2)
-#         ax.set_xticks(range(0, 24, 2))
-#         ax.set_xticks(range(24), minor=True)
-#         ax.tick_params(axis="both", pad=1.5)
-#         ax.grid(True, which="major", alpha=0.3)
-#         ax.grid(True, which="minor", alpha=0.12)
-#         if i < len(eps_here) - 1:                 # x labels only on the bottom panel
-#             ax.tick_params(axis="x", labelbottom=False)
-
-#         # average bid volume (right axis), full panel height, may overlap success
-#         ax2 = ax.twinx()
-#         ax2.plot(h, by, color=BID_COLOR, ls="-.", lw=1.3)
-#         ax2.fill_between(h, np.maximum(by - bn, 0), by + bn, color=BID_COLOR, alpha=0.15, lw=0)
-#         ax2.set_ylim(0, max(bid_top*1.3,15000))
-#         ax2.grid(True, which="major", alpha=0.3)
-#         ax2.set_yticks(np.arange(0, max(bid_top*1.3,15000)+1, 5000))
-#         #ax2.tick_params(axis="y", pad=1.5)
-#         #ax.set_zorder(ax2.get_zorder() + 1)       # keep the success curve on top
-#         #ax.patch.set_visible(False)
-
-#     fig.supxlabel("Hour", y=0.0, va="bottom")
-#     y_center = (bottom_in + stack / 2) / fig_h
-#     fig.supylabel("Success [%]", x=0.0, y=y_center, ha="left", va="center")
-#     fig.text(1.01 - 0.1 / fig_w, y_center, "Avg. bid volume [kW]", fontsize=11, fontname="Times New Roman",
-#              rotation=270, va="center", ha="center")
-#     fig.suptitle(LABELS[method], y=1.0, va="top", fontsize=11)
-#     fig.legend(handles=band_handles(z) + [
-#                    Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
-#                    Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
-#                           label="Avg. bid volume (right axis)"),
-#                    Patch(facecolor=BID_COLOR, alpha=0.2, label="Bid volume: privacy-noise spread")],
-#                loc="upper center", ncol=2,
-#                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
-#                fontsize=8.5, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
-
-#     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})):
-#         fig.savefig(out_dir / f"hourly_success_{method}.{ext}",
-#                     bbox_inches="tight", pad_inches=0.02, **kw)
-#     plt.close(fig)
-
-
-def plots_hourly(hourly_agg, method, out_dir, eps_list, z, target):
+def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
     """One panel per eps, stacked vertically. Every panel has its own y-range and
-    its height is proportional to that range (same inches per % point)."""
+    its height is proportional to that range (same inches per % point).
+    The average bid volume is drawn on a right axis over the full panel height."""
     sub = hourly_agg[hourly_agg["method"] == method]
     eps_here = sorted([e for e in sub["eps"].unique()
-                       if  (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True) #or e == 2.0 #(e == 8.0  or e == 0.5 or e == NO_PRIVACY_EPS) and 
-                       
+                       if (e==8.0 or e==2.0 or e==0.5) and (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True)
     if not eps_here:
         return
+
+    BID_COLOR = "0.30"
+
+    # one common right-axis range for all panels of this figure
+    sub_e = sub[sub["eps"].isin(eps_here)]
+    bid_top = float(np.nanmax((sub_e["bid_mean"] + z * sub_e["bid_noise_std"].fillna(0)).to_numpy()))
+    bid_top = bid_top * 1.08 if bid_top > 0 else 1.0
+    print(f"Max bid volume: {bid_top:.2f} kW")
 
     # ---- 1) data and independent y-range per panel ----
     data, ylims = {}, {}
@@ -625,23 +525,23 @@ def plots_hourly(hourly_agg, method, out_dir, eps_list, z, target):
         y = d["success_mean"].to_numpy() * 100
         noise = z * d["noise_std"].fillna(0).to_numpy() * 100
         test = z * d["test_std"].fillna(0).to_numpy() * 100
-        data[e] = (d["hour"].to_numpy(), y, noise, test)
+        by = d["bid_mean"].to_numpy()
+        bn = z * d["bid_noise_std"].fillna(0).to_numpy()
+        data[e] = (d["hour"].to_numpy(), y, noise, test, by, bn)
         low = np.min(np.clip(y - np.maximum(noise, test), 0, 100))
-        ylims[e] = (min(85,max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
-
+        ylims[e] = (min(58, max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
 
     # ---- 2) layout in inches ----
-    in_per_pct = 0.024            # panel height per % point (span 100 -> 2.4 in)
-    h_min = 0.9                   # never smaller than this
-    ax_w = 3.5                    # panel width
-    gap_in = 0.28                 # space between panels (holds the panel title)
-    left_in, right_in = 0.55, 0.1
-    bottom_in = 0.45              # x tick labels + "Hour"
-    top_in = 0.75                 # suptitle + legend + first panel title
+    in_per_pct = 0.024
+    h_min = 0.9
+    ax_w = 3.5
+    gap_in = 0.28
+    left_in, right_in = 0.55, 0.6      # room on the right for the bid axis
+    bottom_in = 0.45
+    top_in = 1.0                       # suptitle + legend + first panel title
 
     heights = [max(h_min, in_per_pct * (ylims[e][1] - ylims[e][0])) for e in eps_here]
 
-    # NEW: the stack must be tall enough to hold the y label (~1.7 in)
     min_stack = 1.7
     stack = sum(heights) + gap_in * (len(eps_here) - 1)
     if stack < min_stack:
@@ -661,7 +561,7 @@ def plots_hourly(hourly_agg, method, out_dir, eps_list, z, target):
         top = bottom - gap_in
         axes.append(ax)
 
-        h, y, noise, test = data[e]
+        h, y, noise, test, by, bn = data[e]
         ax.plot(h, y, color=color, lw=2)
         ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
                         color=color, alpha=0.22, lw=0)
@@ -670,32 +570,136 @@ def plots_hourly(hourly_agg, method, out_dir, eps_list, z, target):
         ax.axhline(target * 100, color="red", lw=1, ls="--", alpha=1)
         ax.set_ylim(*ylims[e])
         ax.set_title("No privacy" if e >= NO_PRIVACY_EPS else rf"$\epsilon={e:g}$", pad=2)
-        ax.set_xticks(range(0, 24, 3))
+        ax.set_xticks(range(0, 24, 2))
         ax.set_xticks(range(24), minor=True)
         ax.tick_params(axis="both", pad=1.5)
         ax.grid(True, which="major", alpha=0.3)
-        ax.grid(True, which="minor", alpha=0.12)
+        #ax.grid(True, which="minor", alpha=0.12)
         if i < len(eps_here) - 1:                 # x labels only on the bottom panel
             ax.tick_params(axis="x", labelbottom=False)
 
+        # average bid volume (right axis), full panel height, may overlap success
+        ax2 = ax.twinx()
+        ax2.plot(h, by, color=BID_COLOR, ls="-.", lw=1.3)
+        ax2.fill_between(h, np.maximum(by - bn, 0), by + bn, color=BID_COLOR, alpha=0.15, lw=0)
+        ax2.set_ylim(0, max(bid_top*1.3,15000))
+        ax2.grid(True, which="major", alpha=0.3)
+        ax2.set_yticks(np.arange(0, max(bid_top*1.3,15000)+1, 5000))
+        #ax2.tick_params(axis="y", pad=1.5)
+        #ax.set_zorder(ax2.get_zorder() + 1)       # keep the success curve on top
+        #ax.patch.set_visible(False)
+
     fig.supxlabel("Hour", y=0.0, va="bottom")
-    fig.supylabel("Success [%]", x=0.0, ha="left")
+    y_center = (bottom_in + stack / 2) / fig_h
+    fig.supylabel("Success [%]", x=0.0, y=y_center, ha="left", va="center")
+    fig.text(1.02 - 0.1 / fig_w, y_center, "Avg. bid volume [kW]", fontsize=11, fontname="Times New Roman",
+             rotation=270, va="center", ha="center")
     fig.suptitle(LABELS[method], y=1.0, va="top", fontsize=11)
-    fig.legend(handles=band_handles(z) + [Line2D([0], [0], color="red", ls="--", lw=1,
-               label=f"Target {target:.0%}")],
-               loc="upper center", ncol=3,
+    fig.legend(handles=band_handles(z) + [
+                   Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
+                   Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
+                          label="Avg. bid volume (right axis)"),
+                   Patch(facecolor=BID_COLOR, alpha=0.2, label="Bid volume: privacy-noise spread")],
+               loc="upper center", ncol=2,
                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
-               fontsize=11, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
+               fontsize=10.5, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
 
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})):
         fig.savefig(out_dir / f"hourly_success_{method}.{ext}",
                     bbox_inches="tight", pad_inches=0.02, **kw)
     plt.close(fig)
 
+
+# def plots_hourly(hourly_agg, method, out_dir, eps_list, z, target):
+#     """One panel per eps, stacked vertically. Every panel has its own y-range and
+#     its height is proportional to that range (same inches per % point)."""
+#     sub = hourly_agg[hourly_agg["method"] == method]
+#     eps_here = sorted([e for e in sub["eps"].unique()
+#                        if  (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True) #or e == 2.0 #(e == 8.0  or e == 0.5 or e == NO_PRIVACY_EPS) and 
+                       
+#     if not eps_here:
+#         return
+
+#     # ---- 1) data and independent y-range per panel ----
+#     data, ylims = {}, {}
+#     for e in eps_here:
+#         d = sub[sub["eps"] == e].sort_values("hour")
+#         y = d["success_mean"].to_numpy() * 100
+#         noise = z * d["noise_std"].fillna(0).to_numpy() * 100
+#         test = z * d["test_std"].fillna(0).to_numpy() * 100
+#         data[e] = (d["hour"].to_numpy(), y, noise, test)
+#         low = np.min(np.clip(y - np.maximum(noise, test), 0, 100))
+#         ylims[e] = (min(85,max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
+
+
+#     # ---- 2) layout in inches ----
+#     in_per_pct = 0.024            # panel height per % point (span 100 -> 2.4 in)
+#     h_min = 0.9                   # never smaller than this
+#     ax_w = 3.5                    # panel width
+#     gap_in = 0.28                 # space between panels (holds the panel title)
+#     left_in, right_in = 0.55, 0.1
+#     bottom_in = 0.45              # x tick labels + "Hour"
+#     top_in = 0.75                 # suptitle + legend + first panel title
+
+#     heights = [max(h_min, in_per_pct * (ylims[e][1] - ylims[e][0])) for e in eps_here]
+
+#     # NEW: the stack must be tall enough to hold the y label (~1.7 in)
+#     min_stack = 1.7
+#     stack = sum(heights) + gap_in * (len(eps_here) - 1)
+#     if stack < min_stack:
+#         scale = (min_stack - gap_in * (len(eps_here) - 1)) / sum(heights)
+#         heights = [h * scale for h in heights]
+#         stack = min_stack
+#     fig_w = ax_w + left_in + right_in
+#     fig_h = sum(heights) + gap_in * (len(eps_here) - 1) + bottom_in + top_in
+#     fig = plt.figure(figsize=(fig_w, fig_h))
+
+#     color = COLORS[method]
+#     axes, top = [], fig_h - top_in
+#     for i, (e, hgt) in enumerate(zip(eps_here, heights)):
+#         bottom = top - hgt
+#         ax = fig.add_axes([left_in / fig_w, bottom / fig_h, ax_w / fig_w, hgt / fig_h],
+#                           sharex=axes[0] if axes else None)
+#         top = bottom - gap_in
+#         axes.append(ax)
+
+#         h, y, noise, test = data[e]
+#         ax.plot(h, y, color=color, lw=2)
+#         ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
+#                         color=color, alpha=0.22, lw=0)
+#         ax.plot(h, np.clip(y + test, 0, 100), color=color, ls="--", lw=1.0)
+#         ax.plot(h, np.clip(y - test, 0, 100), color=color, ls="--", lw=1.0)
+#         ax.axhline(target * 100, color="red", lw=1, ls="--", alpha=1)
+#         ax.set_ylim(*ylims[e])
+#         ax.set_title("No privacy" if e >= NO_PRIVACY_EPS else rf"$\epsilon={e:g}$", pad=2)
+#         ax.set_xticks(range(0, 24, 3))
+#         ax.set_xticks(range(24), minor=True)
+#         ax.tick_params(axis="both", pad=1.5)
+#         ax.grid(True, which="major", alpha=0.3)
+#         ax.grid(True, which="minor", alpha=0.12)
+#         if i < len(eps_here) - 1:                 # x labels only on the bottom panel
+#             ax.tick_params(axis="x", labelbottom=False)
+
+#     fig.supxlabel("Hour", y=0.0, va="bottom")
+#     fig.supylabel("Success [%]", x=0.0, ha="left")
+#     fig.suptitle(LABELS[method], y=1.0, va="top", fontsize=11)
+#     fig.legend(handles=band_handles(z) + [Line2D([0], [0], color="red", ls="--", lw=1,
+#                label=f"Target {target:.0%}")],
+#                loc="upper center", ncol=3,
+#                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
+#                fontsize=11, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
+
+#     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})):
+#         fig.savefig(out_dir / f"hourly_success_{method}.{ext}",
+#                     bbox_inches="tight", pad_inches=0.02, **kw)
+#     plt.close(fig)
+
 def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
     """One panel per eps, stacked vertically. Every panel shows all methods in `methods`
-    (each with its own colour). Every panel has its own y-range, fitted to all methods,
-    and its height is proportional to that range (same inches per % point)."""
+    (each with its own colour): success probability with noise band and test spread
+    (left axis) and the average bid volume bid_mean (right axis, dash-dotted).
+    Every panel has its own success y-range, fitted to all methods, and its height
+    is proportional to that range (same inches per % point)."""
     if isinstance(methods, str):               # still works with a single method
         methods = [methods]
     sub = hourly_agg[hourly_agg["method"].isin(methods)]
@@ -703,6 +707,14 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
                        if (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True)
     if not eps_here:
         return
+
+    BID_COLOR = "0.30"   # only used for the legend entry
+
+    # one common right-axis range for all panels and methods of this figure
+    sub_e = sub[sub["eps"].isin(eps_here)]
+    bid_top = float(np.nanmax(sub_e["bid_mean"].to_numpy()))
+    bid_top = bid_top * 1.4 if bid_top > 0 else 1.0
+    print(f"Max bid volume: {bid_top:.2f} kW")
 
     # ---- 1) data (per eps and method) and independent y-range per panel ----
     data, ylims = {}, {}
@@ -715,19 +727,20 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
             y = d["success_mean"].to_numpy() * 100
             noise = z * d["noise_std"].fillna(0).to_numpy() * 100
             test = z * d["test_std"].fillna(0).to_numpy() * 100
-            data[(e, m)] = (d["hour"].to_numpy(), y, noise, test)
+            by = d["bid_mean"].to_numpy()
+            data[(e, m)] = (d["hour"].to_numpy(), y, noise, test, by)
             lows.append(np.min(np.clip(y - np.maximum(noise, test), 0, 100)))
         low = min(lows)                         # lowest point over all methods in this panel
-        ylims[e] = (min(85, max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
+        ylims[e] = (min(57, max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
 
     # ---- 2) layout in inches ----
     in_per_pct = 0.024            # panel height per % point (span 100 -> 2.4 in)
     h_min = 0.9                   # never smaller than this
     ax_w = 3.5                    # panel width
     gap_in = 0.28                 # space between panels (holds the panel title)
-    left_in, right_in = 0.55, 0.1
+    left_in, right_in = 0.55, 0.6 # extra room on the right for the bid axis
     bottom_in = 0.45              # x tick labels + "Hour"
-    top_in = 0.85                 # two-row legend + first panel title
+    top_in = 1.0                  # legend rows + first panel title
 
     heights = [max(h_min, in_per_pct * (ylims[e][1] - ylims[e][0])) for e in eps_here]
 
@@ -750,46 +763,87 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
         top = bottom - gap_in
         axes.append(ax)
 
+        # right axis for the average bid volume
+        ax2 = ax.twinx()
+        ax2.set_ylim(0, bid_top)
+        ax2.tick_params(axis="y", pad=1.5)
+
         for m in methods:
             if (e, m) not in data:
                 continue
             color = COLORS[m]
-            h, y, noise, test = data[(e, m)]
+            print(f"Methods m = {m}, eps = {e}, value y = {data[(e, m)][1]}")
+            h, y, noise, test, by = data[(e, m)]
             ax.plot(h, y, color=color, lw=2)
             ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
                             color=color, alpha=0.22, lw=0)
             ax.plot(h, np.clip(y + test, 0, 100), color=color, ls="--", lw=1.0)
             ax.plot(h, np.clip(y - test, 0, 100), color=color, ls="--", lw=1.0)
+            ax2.plot(h, by, color=color, ls="-.", lw=1.3)   # bid_mean, same colour as method
+        
 
         ax.axhline(target * 100, color="red", lw=1, ls="--", alpha=1)
         ax.set_ylim(*ylims[e])
+        ax.set_zorder(ax2.get_zorder() + 1)       # keep the success curves on top
+        ax.patch.set_visible(False)
         ax.set_title("No privacy" if e >= NO_PRIVACY_EPS else rf"$\epsilon={e:g}$", pad=2)
-        ax.set_xticks(range(0, 24, 3))
+        ax.set_xticks(range(0, 24, 2))
         ax.set_xticks(range(24), minor=True)
         ax.tick_params(axis="both", pad=1.5)
         ax.grid(True, which="major", alpha=0.3)
-        ax.grid(True, which="minor", alpha=0.12)
         if i < len(eps_here) - 1:                 # x labels only on the bottom panel
             ax.tick_params(axis="x", labelbottom=False)
 
     y_center = (bottom_in + stack / 2) / fig_h
     fig.supxlabel("Hour", y=0.0, va="bottom")
     fig.supylabel("Success [%]", x=0.0, y=y_center, ha="left", va="center")
+    fig.text(1.02 - 0.1 / fig_w, y_center, "Avg. bid volume [kW]", fontsize=11, fontname="Times New Roman",
+             rotation=270, va="center", ha="center")
 
-    # legend: one coloured line per method, then the band / target entries
+
+    # legend: one coloured line per method, then the band / target / bid entries
     method_handles = [Line2D([0], [0], color=COLORS[m], lw=2, label=LABELS[m])
                       for m in methods]
-    fig.legend(handles=method_handles + band_handles(z) +
-               [Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}")],
+    fig.legend(handles=method_handles + band_handles(z) + [
+                   Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
+                   Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
+                          label="Avg. bid volume (right axis)")],
                loc="upper center", ncol=3,
-               bbox_to_anchor=(0.5, 1 - 0.02 / fig_h), frameon=False,
-               fontsize=9.5, handlelength=1.2, columnspacing=0.8, borderpad=0.1)
+               bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
+               fontsize=10.5, handlelength=1.2, columnspacing=0.8, borderpad=0.1)
 
     tag = "_&_".join(methods)
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})):
         fig.savefig(out_dir / f"hourly_success_{tag}.{ext}",
                     bbox_inches="tight", pad_inches=0.02, **kw)
     plt.close(fig)
+
+def seed_failure_counts(hourly: pd.DataFrame, target: float, tol: float = 0.0):
+    """For each (method, eps): how many privacy-noise seeds miss the target in
+    how many hours. A seed's hourly success is first averaged over its test
+    realizations, so the count reflects the noise realization, not test-day luck.
+    tol lets you ignore tiny shortfalls (e.g. tol=0.01 counts 89.2% as a miss,
+    89.5% as OK for a 90% target)."""
+    seed_h = (hourly.groupby(["method", "eps", "seed", "hour"])["success"]
+                    .mean().reset_index())
+    seed_h["fail"] = seed_h["success"] < (target - tol)
+    per_seed = (seed_h.groupby(["method", "eps", "seed"])
+                      .agg(hours_failed=("fail", "sum"),
+                           worst_hour=("success", "min"))
+                      .reset_index())
+
+    # histogram: number of seeds failing in exactly k hours
+    hist = (per_seed.groupby(["method", "eps", "hours_failed"]).size()
+                    .unstack(fill_value=0))
+    hist.columns = [f"{int(k)}h_failed" for k in hist.columns]
+
+    summary = (per_seed.groupby(["method", "eps"])
+               .agg(n_seeds=("seed", "nunique"),
+                    seeds_with_failure=("hours_failed", lambda s: int((s > 0).sum())),
+                    mean_hours_failed=("hours_failed", "mean"),
+                    max_hours_failed=("hours_failed", "max"),
+                    worst_success=("worst_hour", "min")))
+    return per_seed, summary.join(hist).reset_index()
 
 def main() -> None:
     ap = argparse.ArgumentParser()
@@ -813,6 +867,26 @@ def main() -> None:
     per_run, hourly = collect(args.results_dir, args.target)
     agg = aggregate_scalars(per_run, args.target)
     hourly_agg = aggregate_hourly(hourly, args.target)
+
+    per_seed_fail, fail_summary = seed_failure_counts(hourly, args.target)
+    per_seed_fail.to_csv(out_dir / "per_seed_hours_failed.csv", index=False)
+    fail_summary.to_csv(out_dir / "seed_failure_counts.csv", index=False)
+
+    print(f"\n=== Noise seeds missing the {args.target:.0%} target: "
+          f"#seeds failing / #seeds (mean hours failed) ===")
+    fs = fail_summary.copy()
+    fs["cell"] = fs.apply(lambda r: f"{r.seeds_with_failure}/{r.n_seeds} "
+                                    f"({r.mean_hours_failed:.1f}h)", axis=1)
+    w = fs.pivot(index="method", columns="eps", values="cell")
+    w = w[sorted(w.columns, reverse=True)]
+    w.columns = [eps_label(e) for e in w.columns]
+    print(w.to_string())
+
+    print("\n=== Histogram: number of seeds failing in exactly k hours ===")
+    hist_cols = [c for c in fail_summary.columns if c.endswith("h_failed")]
+    print(fail_summary[["method", "eps", "n_seeds"] + hist_cols]
+          .sort_values(["method", "eps"], ascending=[True, False])
+          .to_string(index=False))
 
     per_run.to_csv(out_dir / "per_run_scalars.csv", index=False)
     hourly.to_csv(out_dir / "per_run_hourly.csv", index=False)
@@ -843,19 +917,6 @@ def main() -> None:
         print(t.to_string())
         t.to_csv(out_dir / f"table_{metric}.csv")
 
-    print("\n=== Which spread dominates? (mean success probability, in % points) ===")
-    d = agg[["method", "eps"]].copy()
-    d["noise_std"] = agg["empirical_feasibility_noise_std"] * 100
-    d["test_std"] = agg["empirical_feasibility_test_std"] * 100
-    d["noise/test"] = d["noise_std"] / d["test_std"]
-    print(d.to_string(index=False, float_format=lambda x: f"{x:.2f}"))
-
-    print(f"\nShare of runs meeting the {args.target:.0%} target in ALL hours [%]")
-    share = agg.pivot(index="method", columns="eps", values="share_runs_all_hours_ok")
-    share = share[sorted(share.columns, reverse=True)]
-    share.columns = [eps_label(e) for e in share.columns]
-    print((share * 100).round(0).to_string())
-
     if not args.no_plots:
         set_style()
         fig_dir = out_dir / "figures"
@@ -865,10 +926,10 @@ def main() -> None:
         plot_comparison(agg, fig_dir, eps_list, args.band_z, args.pct_oracle, args.log)
         #plot_negative_flow(agg, fig_dir, eps_list, args.band_z)
         print_negative_flow_table(agg, eps_list)
-        #for method in agg["method"].unique():
-        #    plot_hourly(hourly_agg, method, fig_dir, eps_list, args.band_z, args.target)
+        for method in agg["method"].unique():
+            plot_hourly(hourly_agg, method, fig_dir, eps_list, args.band_z, args.target)
 
-        method = ["NPE", "Oracle"]
+        method = ["Oracle", "NPE"]
         plots_hourly(hourly_agg, method, fig_dir, eps_list, args.band_z, args.target)
         print(f"Saved figures to {fig_dir}")
 

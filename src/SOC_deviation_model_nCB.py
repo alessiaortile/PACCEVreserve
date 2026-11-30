@@ -551,8 +551,8 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
     z_bar = m.addVars(len(status), T, lb=0, name="z_bar")
     y_bar = m.addVars(len(status), T, lb=0, name="y_bar")
 
-    Mz = m.addVars(Mactive, lb=0, name="Mz")
-    My = m.addVars(Mactive, lb=0, name="My")
+    Mz = m.addVars(Mactive, name="Mz")
+    My = m.addVars(Mactive, name="My")
 
     r_up = m.addVars(T, lb=0, name="r_up")
     r_down = m.addVars(T, lb=0, name="r_down")

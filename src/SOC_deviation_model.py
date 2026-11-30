@@ -336,7 +336,7 @@ def arrival_bias_propagation(status,T,lam,z,y,eps,next_charge,next_slack,
 
     return bid_up, bid_down
 
-def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_price,
+def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, real_price,
                     dt, n, T, H, p_rate, lic_path,eps,DP, beta=0.1):
     """
     Solve the robust EV charging and reserve co-optimization problem.
@@ -383,12 +383,15 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
         reserve capacities, and disturbance-feedback coefficients.
     """
 
+    bias = np.zeros_like(lam) if bias is None else np.asarray(bias, dtype=float)
+
     arrival_deviation_lower, arrival_deviation_upper = deviation_bounds(lam, alpha=0.99, sigma2=sigma)
     next_charge, next_slack = build_state_predecessor_maps(status)
     idx = {(c, s): i for i, (c, s) in enumerate(status)}
 
     # ---- sparse support of the disturbance-feedback matrices ----
-    Mactive, Reach = build_active_states(status, lam, T)
+    support = np.where((lam > 0) | (bias > 0), np.maximum(lam, bias), 0.0)
+    Mactive, Reach = build_active_states(status, support, T)
     Mactive_set = set(Mactive)
 
     # ---- predecessor maps used by the achievability recursion (Eq. 46) ----
@@ -409,7 +412,8 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
         T_h[int(t * dt)].append(t)
 
     # ---- list of (k, j) arrival pairs that actually carry mass ----
-    active_arrivals = [(k, j) for k in range(T) for j in range(len(status)) if lam[j, k] > 0]
+    active_arrivals = [(k, j) for k in range(T) for j in range(len(status))
+                       if lam[j, k] > 0 or bias[j, k] > 0]
 
     # ---- bonferroni radius per hour ----
     kappa_h = {h: norm.ppf(1 - beta/2) for h in range(H)}
@@ -423,8 +427,8 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
     z_bar = m.addVars(len(status), T, lb=0, name="z_bar")
     y_bar = m.addVars(len(status), T, lb=0, name="y_bar")
 
-    Mz = m.addVars(Mactive, lb=0, name="Mz")
-    My = m.addVars(Mactive, lb=0, name="My")
+    Mz = m.addVars(Mactive, name="Mz")
+    My = m.addVars(Mactive, name="My")
 
     r_up = m.addVars(T, lb=0, name="r_up")
     r_down = m.addVars(T, lb=0, name="r_down")
@@ -520,6 +524,7 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
             if terms:  # skip entirely if this (i,t) has no disturbance exposure
                 m.addConstr(
                     z_bar[i, t]
+                    #- gp.quicksum(Mz[t, k, j, i] * bias[j, k] for (k, j) in terms if bias[j, k] > 0)
                     + gp.quicksum(u_z[t, k, j, i] for (k, j) in terms)
                     >= 0,
                     name=f"robust_z_nonnegative_t{t}_state{i}",
@@ -527,6 +532,7 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
 
                 m.addConstr(
                     y_bar[i, t]
+                    #- gp.quicksum(My[t, k, j, i] * bias[j, k] for (k, j) in terms if bias[j, k] > 0)
                     + gp.quicksum(u_y[t, k, j, i] for (k, j) in terms)
                     >= 0,
                     name=f"robust_y_nonnegative_t{t}_state{i}",
@@ -658,20 +664,31 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
                     name=f"downward_soc_norm_h{h}_t{t}")
 
 
-    # SOC feasibility (ellipsoid contained in reserve-feasible polytope),
+    # ---- bias margin rho * e_i^T R_h b (linear in Mz, My) ----
+    bias_margin_up = [gp.LinExpr() for _ in range(T)]
+    bias_margin_down = [gp.LinExpr() for _ in range(T)]
+    for (t, k, j) in sens_up:
+        if bias[j, k] > 0:
+            bias_margin_up[t] += bias[j, k] * sens_up[t, k, j]
+            bias_margin_down[t] += bias[j, k] * sens_down[t, k, j]
+
+    # SOC feasibility (55new): mean reserve shifted by the bias margin
     for h in range(H):
         kappa = kappa_h[h]
         for t in T_h[h]:
             m.addConstr(
-                r_up[t] - p_rate * kappa * tau[h, t, "up"] 
+                r_up[t] - p_rate * bias_margin_up[t]
+                - p_rate * kappa * tau[h, t, "up"]
                 >= b_up[h] + 0.2 * b_down[h],
                 name=f"upward_reserve_feasibility_h{h}_t{t}",
             )
             m.addConstr(
-                r_down[t] - p_rate * kappa * tau[h, t, "down"] 
+                r_down[t] - p_rate * bias_margin_down[t]
+                - p_rate * kappa * tau[h, t, "down"]
                 >= b_down[h],
                 name=f"downward_reserve_feasibility_h{h}_t{t}",
             )
+
 
 
     # Objective, 
@@ -713,9 +730,9 @@ def cooptimization(lam,sigma, status, flex_state, price_up, price_down, real_pri
     print("qexpress_up:", [qexpr_up[t].getValue() for t in range(T)])
     print("qexpress_down:", [qexpr_down[t].getValue() for t in range(T)])
 
-    if DP == "CDP" or DP == "LDP":
-        bid_up, bid_down = arrival_bias_propagation(status,T,lam,z,y,eps,next_charge,next_slack,
-                flex_state,p_rate,r_up_x,r_down_x,kappa_h,tau_up,tau_down,T_h,H,price_up,price_down,projection_error,DP)
+    # if DP == "CDP":
+    #     bid_up, bid_down = arrival_bias_propagation(status,T,lam,z,y,eps,next_charge,next_slack,
+    #             flex_state,p_rate,r_up_x,r_down_x,kappa_h,tau_up,tau_down,T_h,H,price_up,price_down,projection_error,DP)
 
 
     return z, y, bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol
@@ -854,6 +871,7 @@ if __name__ == "__main__":
     price_el = np.repeat(spot_matrix.mean(axis=0), int(1/dt))
     price_bup = fcrd_down_matrix.mean(axis=0)
     price_bdown = fcrd_up_matrix.mean(axis=0)
+    projection_error = None
 
     #H_matrix = None
 
@@ -888,11 +906,6 @@ if __name__ == "__main__":
                         seed=seed,
                     )
                 )
-                #print("projection error computed ",projection_error)
-
-            #H_matrix = build_rr_matrix(eps, len(status))
-
-            #error_log(lam, real_lam, sigma, status, T)
 
         except FileNotFoundError:
             print("Read records and infer lambda...")
@@ -962,6 +975,9 @@ if __name__ == "__main__":
             csv_path=f"data/ev_records_{int(scale_stats)}_insample.csv",
         )
 
+        if DP == "CDPnB":
+            projection_error = None
+
     else:
         _, status = load_ev_model_parameters(dt, p_rate, scale_stats)
         lam, status = estimate_arrival_rate_from_records(
@@ -982,7 +998,7 @@ if __name__ == "__main__":
     beta = 0.1 
 
     z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization(
-        lam, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, DP=DP, beta=beta
+        lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, DP=DP, beta=beta
     )
 
     if bid_up is not None:

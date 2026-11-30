@@ -781,6 +781,7 @@ if __name__ == "__main__":
     H = 24
     T = int(H / dt)
     p_rate = 12
+    days = 60
     
 
     parser = argparse.ArgumentParser(description="Optimal bid computation")
@@ -820,7 +821,7 @@ if __name__ == "__main__":
         csv_path=f"data/ev_records_{int(scale_stats)}_insample.csv",
     )
     lam = lam[:,:T]
-    sigma = [np.diag(lam[:, t]) for t in range(T)]  # Placeholder for sigma if not using DP #+1.96*se[:, t]
+    sigma = [np.diag(lam[:, t] + lam[:, t]/days) for t in range(T)]  # Placeholder for sigma if not using DP #+1.96*se[:, t]
 
     n = len(status)
     next_charge, next_slack = build_state_predecessor_maps(status)

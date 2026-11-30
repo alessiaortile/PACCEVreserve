@@ -174,6 +174,21 @@ def build_event_records(
 
     return _sort_records(records)
 
+def delay_pmf(eps: float, L: int) -> np.ndarray:
+    """Laplace-shaped pmf on {0,...,L}, centred at L/2: p(k) ∝ exp(-eps |k - L/2|)."""
+    k = np.arange(L + 1)
+    w = np.exp(-eps * np.abs(k - L / 2))
+    return w / w.sum()
+
+
+def delay_window(eps: float, delta: float) -> int:
+    """Smallest even L such that delta = p_L(0) <= target delta."""
+    L = 2
+    while delay_pmf(eps, L)[0] > delta:
+        L += 2
+    return L
+
+
 def build_DPevent_records(
     lam: np.ndarray,
     status: Sequence[State],
@@ -182,64 +197,77 @@ def build_DPevent_records(
     seed: int,
     hours: float,
     eps: float = 5.0,
-) -> pd.DataFrame:
+    delta: float = 1e-2,
+    L: Optional[int] = None,
+) -> np.ndarray:
+    """
+    Simulate announced arrivals under the delayed-announcement mechanism.
 
-    print(f"Generating DP event records with eps={eps}...")
-    if eps < 0:
-        raise ValueError("eps must be non-negative.")
+    Each EV arriving at step t in state (tau_r, tau_s) draws d0 ~ p_L, waits
+    d = min(d0, tau_s) steps idle, and announces at step t + d in state
+    (tau_r, tau_s - d). Returns announced counts with shape
+    (days, n_time_steps, n_states), the same layout as the old OUE output.
+
+    eps = np.inf gives the non-private case (no delay).
+    If L is None it is chosen as the smallest even L with p_L(0) <= delta.
+    """
+    print(f"Generating DP event records with eps={eps}, delta={delta}...")
+    if eps <= 0:
+        raise ValueError("eps must be positive (use np.inf for no privacy).")
 
     rng = np.random.default_rng(seed)
     n_states, n_time_steps = lam.shape
 
-    print(f"Number of states: {n_states}, number of time steps: {n_time_steps}")
+    # --- delay distribution ---------------------------------------------
+    if np.isinf(eps):
+        L, pmf = 0, np.array([1.0])
+    else:
+        if L is None:
+            L = delay_window(eps, delta)
+        if L % 2:
+            raise ValueError("L must be even.")
+        pmf = delay_pmf(eps, L)
+    d_print = 0.0 if L == 0 else pmf[0]
+    print(f"Delayed announcement: eps={eps}, L={L}, "
+          f"delta=p_L(0)={d_print:.2e}, mean delay={L / 2} steps")
 
-    p = 0.5
-    q = 1.0 / (np.exp(eps) + 1.0)
+    # --- lookup: state index after waiting k steps ------------------------
+    index_of = {tuple(s): i for i, s in enumerate(status)}
+    charges = np.array([s[0] for s in status])
+    slacks = np.array([s[1] for s in status])
+    shift = np.full((n_states, L + 1), -1, dtype=np.int64)
+    for i, (charge, slack) in enumerate(status):
+        for k in range(min(slack, L) + 1):
+            j = index_of.get((charge, slack - k))
+            if j is None:
+                raise ValueError(f"State {(charge, slack - k)} missing from status.")
+            shift[i, k] = j
 
-    observed_bits = np.zeros(
-        (days, n_time_steps, n_states),
-        dtype=np.int32,
-    )
+    # --- simulate a continuous timeline -----------------------------------
+    # Warm-up days so that delayed announcements spilling over from the
+    # previous day are present on the first recorded day.
+    warmup = int(np.ceil(L / n_time_steps))
+    announced = np.zeros((days, n_time_steps, n_states), dtype=np.int32)
 
-    for day in range(days):
+    for day in range(-warmup, days):
+        arrivals = rng.poisson(lam)                       # (n_states, T)
+        s_idx, t_idx = np.nonzero(arrivals)
+        counts = arrivals[s_idx, t_idx]
+        ev_s = np.repeat(s_idx, counts)                   # one entry per EV
+        ev_t = np.repeat(t_idx, counts)
+        if ev_s.size == 0:
+            continue
 
-        arrivals = rng.poisson(lam)
+        d0 = rng.choice(L + 1, size=ev_s.size, p=pmf)
+        d = np.minimum(d0, slacks[ev_s])                  # never violate deadline
+        new_s = shift[ev_s, d]                            # (tau_r, tau_s - d)
+        t_abs = day * n_time_steps + ev_t + d             # announcement step
 
-        for time_step in range(n_time_steps):
+        keep = (t_abs >= 0) & (t_abs < days * n_time_steps)
+        ann_day, ann_t = np.divmod(t_abs[keep], n_time_steps)  # day, step of announcement
+        np.add.at(announced, (ann_day, ann_t, new_s[keep]), 1)
 
-            for true_state_idx in range(n_states):
-
-                count = int(arrivals[true_state_idx, time_step])
-
-                if count == 0:
-                    continue
-
-                charge, slack = status[true_state_idx]
-
-                for event_number in range(count):
-
-                    # one-hot encoding
-                    z = np.zeros(n_states, dtype=np.uint8)
-                    z[true_state_idx] = 1
-
-                    # OUE perturbation
-                    y = np.zeros(n_states, dtype=np.uint8)
-
-                    ones = z == 1
-                    zeros = ~ones
-
-                    y[ones] = (
-                        rng.random(np.sum(ones)) < p
-                    ).astype(np.uint8)
-
-                    y[zeros] = (
-                        rng.random(np.sum(zeros)) < q
-                    ).astype(np.uint8)
-
-                    observed_bits[day, time_step, :] += y
-
-    return observed_bits 
-
+    return announced
 
 def split_records_by_day(
     df: pd.DataFrame,
@@ -392,6 +420,13 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--delta",
+        type=float,
+        default=1e-2,
+        help="LDP privacy parameter.",
+    )
+
+    parser.add_argument(
         "--insample-days",
         type=int,
         default=60,
@@ -482,6 +517,7 @@ def main() -> int:
             seed=args.seed,
             hours=args.hours,
             eps=args.eps,
+            delta=args.delta,
         )
 
         args.output = args.output.with_name(
