@@ -1002,22 +1002,13 @@ def estimate_arrival_rate_cdp(
 
         return g1 - g2
 
-    # ------------------------------------------------------------------
-    # Add independent DP noise to each day
-    # ------------------------------------------------------------------
-    noisy_arrivals = []
 
-    for day_index in range(n_days):
-
-        noise = sample_discrete_laplace(rng=rng,q=q,size=(n_states, n_time_steps),)
-        noisy_arrivals.append(daily_arrivals[day_index] + noise)
-
-    noisy_arrivals = np.asarray(noisy_arrivals)
 
     # ------------------------------------------------------------------
-    # Average over historical days
+    # Average over historical days and Add noise
     # ------------------------------------------------------------------
-    raw_lambda = np.mean(noisy_arrivals,axis=0)
+    noise = sample_discrete_laplace(rng=rng,q=q,size=(n_states, n_time_steps),)
+    raw_lambda = np.mean(daily_arrivals,axis=0) + noise
 
     # ------------------------------------------------------------------
     # Non-negative plug-in estimator
