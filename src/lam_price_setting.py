@@ -595,6 +595,7 @@ def estimate_arrival_rate_from_records(
     epsilon: float = 5.0,
     csv_path: Optional[str] = None,
     seed: int = 42,
+    L: int = 2
 ):
     """
     Estimate state-dependent arrival rates from EV-record data.
@@ -635,7 +636,7 @@ def estimate_arrival_rate_from_records(
     if csv_path is None:
 
         if privacy_mechanism == "LDP":
-            csv_path = (f"data/seed{seed}/ev_records_{n_chargers}_DP_eps{epsilon}_insample.npz")
+            csv_path = (f"data/seed{seed}/ev_records_L{L}_{n_chargers}_DP_eps{epsilon}_insample.npz")
             print(f"Loading LDP data from {csv_path}")
         else:
             csv_path = (f"data/ev_records_{n_chargers}_insample.csv")

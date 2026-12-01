@@ -25,6 +25,7 @@ class ParsedPolicyOutput:
     y: np.ndarray
     Mz: Optional[Dict[Tuple[int,int,int,int], float]] = None
     My: Optional[Dict[Tuple[int,int,int,int], float]] = None
+    bias: Optional[np.ndarray] = None
 
 
 def load_record_arrivals(file_path: Path, status: List[Tuple[int, int]], time_labels: List[int]) -> List[np.ndarray]:
@@ -77,6 +78,8 @@ def parse_policy_output(file_path: Path) -> ParsedPolicyOutput:
 
     T = results["T"]
 
+    bias = results.get("bias", np.zeros_like(lam))
+
     # ------------------------
     # bids
     # ------------------------
@@ -110,7 +113,8 @@ def parse_policy_output(file_path: Path) -> ParsedPolicyOutput:
         Mz=Mz_entries,
         My=My_entries,
         z=z_bar,
-        y=y_bar
+        y=y_bar,
+        bias =bias
     )
 
 def build_hour_to_steps(time_labels: List[int], hour_count: int) -> Dict[int, List[int]]:
@@ -231,6 +235,7 @@ def build_active_states(status, lam, T):
 def simulate_single_path(
         arrivals,
         lam,
+        bias,
         status,
         z,
         y,
@@ -335,9 +340,11 @@ def simulate_single_path(
     Mz_by_tk = defaultdict(list)
     My_by_tk = defaultdict(list)
 
+    #support = np.where((lam > 0), np.maximum(lam, bias), 0.0) # | (bias > 0)
+
     Mactive, _ = build_active_states(status, lam, T)
     active_arrivals = [
-        (k, j) for k in range(T) for j in range(len(status)) if lam[j, k] > 0
+        (k, j) for k in range(T) for j in range(len(status)) if lam[j, k] > 0 #or bias[j, k] > 0
     ]
 
     for (t, k, j, i), val in Mz.items():
@@ -549,6 +556,7 @@ def validate_bids(parsed: ParsedPolicyOutput, samples: int, seed: int, dt: float
         r_up, r_down , el_cost, negative_flow = simulate_single_path(
                                     arrivals=arrivals,
                                     lam=parsed.lam,
+                                    bias=parsed.bias,
                                     status=parsed.status,
                                     z = parsed.z,
                                     y = parsed.y,

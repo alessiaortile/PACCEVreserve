@@ -55,22 +55,11 @@ NO_PRIVACY_EPS = 12  # same convention as the existing plot script
 PREFIX = "SOC_B_bidvalidation_summary_records"
 
 METHOD_PATTERNS = {
-    "CDP60":    f"{PREFIX}_eps*_100_CDP_0.6_x.csv",
-    "CDP80":    f"{PREFIX}_eps*_100_CDP_0.8_x.csv",
     "CDP90":    f"{PREFIX}_eps*_100_CDP_0.9.csv",
-    "CDP90nB":  f"{PREFIX}_eps*_100_CDPnB_0.9.csv",
-    "CDP90nCB": f"{PREFIX}_eps*_100_CDPnCB_0.9.csv",
-    "CDP_NoPE": f"{PREFIX}_eps*_100_CDP_NoPP.csv",
     "LDP":      f"{PREFIX}_eps*_100_LDP_0.9.csv",
-    "LDPnB":    f"{PREFIX}_eps*_100_LDPnB_0.9.csv",
-    "LDPnCB":   f"{PREFIX}_eps*_100_LDPnCB_0.9.csv",
 }
 
 EXTRA_FILES = {
-    "CDP60":    f"{PREFIX}_100_0.6_x.csv",
-    "CDP80":    f"{PREFIX}_100_0.8_x.csv",
-    "CDP90":    f"{PREFIX}_0.9.csv",
-    "CDP_NoPE": f"{PREFIX}_0.9.csv",
     "LDP":      f"{PREFIX}_0.9.csv",
     "Oracle":   "SOC_oracle_bidvalidation_summary_records_0.9.csv.csv",
     "NPE":      f"SOC_NPE_bidvalidation_summary_records_0.9.csv",
@@ -90,7 +79,10 @@ SCALAR_METRICS = [
 # negative-flow percentage is computed only for these methods
 NEG_FLOW_METHODS = ["CDP90","NPE", "LDP"]
 NEG_FLOW_DENOM = 90 * 24 *2*144        # 90 scenarios x 24 hours x 2 variables x 144 states (up/down)
-
+ZERO_BID_TOL    = 1       # kW, below this the bid counts as zero
+SMALL_BID_KW    = 1000.0     # kW, minimum FCR-D bid (~1 MW)
+ZERO_BID_COLOR  = "0.88"     # light grey
+SMALL_BID_COLOR = "#fff2b3"  # light yellow
 
 # --------------------------------------------------------------------------
 # reading
@@ -289,8 +281,8 @@ def pm_table(agg, metric, scale=1.0, fmt="{:.1f}"):
 # --------------------------------------------------------------------------
 COLORS = {
     # CDP: purple family, dark -> mid -> light
-    "CDP90": "#6A3D9A", "CDP90nB": "#e7298a", "CDP90nCB": "#0255d9", 
-    "LDP": "#7CAE00", "LDPnB": "#ae9a00", "LDPnCB": "#005931",
+    "CDP90": "#6A3D9A",
+    "LDP": "#7CAE00",
 
     # Standalone, clearly outside both families
     "NPE":     "#D55E00",   # vermillion
@@ -298,15 +290,15 @@ COLORS = {
 }
 
 MARKERS = {
-     "CDP90": "s", "CDP90nB": "D", "CDP90nCB": "H",
-     "LDP": "^", "LDPnB": "o", "LDPnCB": "X", "Oracle": "v",
+     "CDP90": "s", 
+     "LDP": "^", "Oracle": "v",
 }
 LABELS = {
     "CDP90": "CDP",
-    "CDP90nB": "CDP-nB","CDP90nCB": "CDP-nCB", "NPE": "NPE",
-    "LDP": "LDP", "LDPnB": "LDP-nB","LDPnCB": "LDP-nCB", "Oracle": "Oracle",
+    "NPE": "NPE",
+    "LDP": "Delay", "Oracle": "Oracle",
 }
-METHOD_ORDER = ["NPE","CDP90", "CDP90nB", "CDP90nCB", "LDP", "LDPnB", "LDPnCB", ] #"Oracle",
+METHOD_ORDER = ["NPE","CDP90",  "LDP", "Oracle" ] #"Oracle",
 
 
 def set_style():
@@ -562,6 +554,18 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
         axes.append(ax)
 
         h, y, noise, test, by, bn = data[e]
+                # background: grey if no bid, yellow if the bid is positive but < 1 MW
+        x_lo, x_hi = h.min(), h.max()
+        for h_i, b_i in zip(h, by):
+            if b_i <= ZERO_BID_TOL:
+                col = ZERO_BID_COLOR
+            elif b_i < SMALL_BID_KW:
+                col = SMALL_BID_COLOR
+            else:
+                continue
+            ax.axvspan(max(h_i - 0.5, x_lo), min(h_i + 0.5, x_hi),
+                       color=col, lw=0, zorder=0)
+
         ax.plot(h, y, color=color, lw=2)
         ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
                         color=color, alpha=0.22, lw=0)
@@ -574,6 +578,7 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
         ax.set_xticks(range(24), minor=True)
         ax.tick_params(axis="both", pad=1.5)
         ax.grid(True, which="major", alpha=0.3)
+
         #ax.grid(True, which="minor", alpha=0.12)
         if i < len(eps_here) - 1:                 # x labels only on the bottom panel
             ax.tick_params(axis="x", labelbottom=False)
@@ -596,10 +601,12 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
              rotation=270, va="center", ha="center")
     fig.suptitle(LABELS[method], y=1.0, va="top", fontsize=11)
     fig.legend(handles=band_handles(z) + [
-                   Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
-                   Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
-                          label="Avg. bid volume (right axis)"),
-                   Patch(facecolor=BID_COLOR, alpha=0.2, label="Bid volume: privacy-noise spread")],
+                Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
+                Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
+                        label="Avg. bid volume (right axis)"),
+                Patch(facecolor=BID_COLOR, alpha=0.2, label="Bid volume: privacy-noise spread"),
+                Patch(facecolor=ZERO_BID_COLOR, label="No bid"),
+                Patch(facecolor=SMALL_BID_COLOR, label="Bid < 1 MW")],
                loc="upper center", ncol=2,
                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
                fontsize=10.5, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
@@ -768,6 +775,22 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
         ax2.set_ylim(0, bid_top)
         ax2.tick_params(axis="y", pad=1.5)
 
+                # background: grey if no bid, yellow if the bid is positive but < 1 MW
+        keys = [(e, m) for m in methods if (e, m) in data]
+        if keys:
+            h_all = data[keys[0]][0]
+            bid_ref = np.max(np.vstack([data[k][4] for k in keys]), axis=0)  # or np.sum
+            x_lo, x_hi = h_all.min(), h_all.max()
+            for h_i, b_i in zip(h_all, bid_ref):
+                if b_i <= ZERO_BID_TOL:
+                    col = ZERO_BID_COLOR
+                elif b_i < SMALL_BID_KW:
+                    col = SMALL_BID_COLOR
+                else:
+                    continue
+                ax2.axvspan(max(h_i - 0.5, x_lo), min(h_i + 0.5, x_hi),
+                            color=col, lw=0, zorder=0)
+
         for m in methods:
             if (e, m) not in data:
                 continue
@@ -804,10 +827,13 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
     # legend: one coloured line per method, then the band / target / bid entries
     method_handles = [Line2D([0], [0], color=COLORS[m], lw=2, label=LABELS[m])
                       for m in methods]
+
     fig.legend(handles=method_handles + band_handles(z) + [
-                   Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
-                   Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
-                          label="Avg. bid volume (right axis)")],
+                Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
+                Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
+                        label="Avg. bid volume (right axis)"),
+                Patch(facecolor=ZERO_BID_COLOR, label="No bid"),
+                Patch(facecolor=SMALL_BID_COLOR, label="Bid < 1 MW")],
                loc="upper center", ncol=3,
                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
                fontsize=10.5, handlelength=1.2, columnspacing=0.8, borderpad=0.1)

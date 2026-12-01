@@ -197,8 +197,7 @@ def build_DPevent_records(
     seed: int,
     hours: float,
     eps: float = 5.0,
-    delta: float = 1e-2,
-    L: Optional[int] = None,
+    L: int = 2,
 ) -> np.ndarray:
     """
     Simulate announced arrivals under the delayed-announcement mechanism.
@@ -211,19 +210,18 @@ def build_DPevent_records(
     eps = np.inf gives the non-private case (no delay).
     If L is None it is chosen as the smallest even L with p_L(0) <= delta.
     """
-    print(f"Generating DP event records with eps={eps}, delta={delta}...")
+    print(f"Generating DP event records with eps={eps}, L={L}, days={days}, dt={dt}, hours={hours}, seed={seed}")
     if eps <= 0:
         raise ValueError("eps must be positive (use np.inf for no privacy).")
 
     rng = np.random.default_rng(seed)
     n_states, n_time_steps = lam.shape
+    print(f"L {L} and L%2 {L%2}")
 
     # --- delay distribution ---------------------------------------------
     if np.isinf(eps):
         L, pmf = 0, np.array([1.0])
     else:
-        if L is None:
-            L = delay_window(eps, delta)
         if L % 2:
             raise ValueError("L must be even.")
         pmf = delay_pmf(eps, L)
@@ -420,9 +418,9 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "--delta",
-        type=float,
-        default=1e-2,
+        "--L",
+        type=int,
+        default=2,
         help="LDP privacy parameter.",
     )
 
@@ -517,7 +515,7 @@ def main() -> int:
             seed=args.seed,
             hours=args.hours,
             eps=args.eps,
-            delta=args.delta,
+            L=args.L,
         )
 
         args.output = args.output.with_name(

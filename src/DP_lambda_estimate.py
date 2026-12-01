@@ -48,6 +48,13 @@ def parse_arguments() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--L",
+        type=int,
+        default=2,
+        help="LDP privacy parameter.",
+    )
+
+    parser.add_argument(
         "--p-rate",
         type=int,
         default=12,
@@ -99,7 +106,7 @@ def default_output_path(args: argparse.Namespace) -> Path:
     """Construct the default output path."""
     return Path(
         f"data/lambda_inference_"
-        f"{args.dt:.2f}_{args.eps}_{args.H}_{args.scale}.pkl"
+        f"L{args.L}_{args.dt:.2f}_{args.eps}_{args.H}_{args.scale}.pkl"
     )
 
 
@@ -136,7 +143,8 @@ def run_inference(args: argparse.Namespace) -> dict:
             n_chargers=args.scale,
             privacy_mechanism="LDP",
             epsilon=args.eps,
-            seed=args.seed
+            seed=args.seed,
+            L=args.L
         )
     )
 

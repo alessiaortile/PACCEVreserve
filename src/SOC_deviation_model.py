@@ -116,7 +116,8 @@ def reachable_states(
     return states
 
 
-def build_active_states(status, lam, T):
+
+def build_active_states(status, support, T):
     """
     Identify reachable state transitions with nonzero arrivals.
 
@@ -145,7 +146,7 @@ def build_active_states(status, lam, T):
     Reach = {}
 
     for k in range(T):
-        active_arrivals = np.where(lam[:, k] > 0)[0]
+        active_arrivals = np.where(support[:, k] > 0)[0]
 
         for j in active_arrivals:
             x0 = status[j]
@@ -337,7 +338,7 @@ def arrival_bias_propagation(status,T,lam,z,y,eps,next_charge,next_slack,
     return bid_up, bid_down
 
 def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, real_price,
-                    dt, n, T, H, p_rate, lic_path,eps,DP, beta=0.1):
+                    dt, n, T, H, p_rate, lic_path,eps,real_lam,DP, beta=0.1):
     """
     Solve the robust EV charging and reserve co-optimization problem.
 
@@ -382,6 +383,8 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
         Charging flows, waiting flows, reserve bids, objective value,
         reserve capacities, and disturbance-feedback coefficients.
     """
+    bias_p = bias
+    bias = None
 
     bias = np.zeros_like(lam) if bias is None else np.asarray(bias, dtype=float)
 
@@ -427,8 +430,8 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
     z_bar = m.addVars(len(status), T, lb=0, name="z_bar")
     y_bar = m.addVars(len(status), T, lb=0, name="y_bar")
 
-    Mz = m.addVars(Mactive, name="Mz")
-    My = m.addVars(Mactive, name="My")
+    Mz = m.addVars(Mactive,lb=-GRB.INFINITY,  name="Mz") 
+    My = m.addVars(Mactive, lb=-GRB.INFINITY, name="My")
 
     r_up = m.addVars(T, lb=0, name="r_up")
     r_down = m.addVars(T, lb=0, name="r_down")
@@ -665,25 +668,25 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
 
 
     # ---- bias margin rho * e_i^T R_h b (linear in Mz, My) ----
-    bias_margin_up = [gp.LinExpr() for _ in range(T)]
-    bias_margin_down = [gp.LinExpr() for _ in range(T)]
-    for (t, k, j) in sens_up:
-        if bias[j, k] > 0:
-            bias_margin_up[t] += bias[j, k] * sens_up[t, k, j]
-            bias_margin_down[t] += bias[j, k] * sens_down[t, k, j]
+    # bias_margin_up = [gp.LinExpr() for _ in range(T)]
+    # bias_margin_down = [gp.LinExpr() for _ in range(T)]
+    # for (t, k, j) in sens_up:
+    #     if bias[j, k] > 0:
+    #         bias_margin_up[t] += bias[j, k] * sens_up[t, k, j]
+    #         bias_margin_down[t] += bias[j, k] * sens_down[t, k, j]
 
     # SOC feasibility (55new): mean reserve shifted by the bias margin
     for h in range(H):
         kappa = kappa_h[h]
         for t in T_h[h]:
             m.addConstr(
-                r_up[t] - p_rate * bias_margin_up[t]
+                r_up[t] #- p_rate * bias_margin_up[t]
                 - p_rate * kappa * tau[h, t, "up"]
                 >= b_up[h] + 0.2 * b_down[h],
                 name=f"upward_reserve_feasibility_h{h}_t{t}",
             )
             m.addConstr(
-                r_down[t] - p_rate * bias_margin_down[t]
+                r_down[t] #- p_rate * bias_margin_down[t]
                 - p_rate * kappa * tau[h, t, "down"]
                 >= b_down[h],
                 name=f"downward_reserve_feasibility_h{h}_t{t}",
@@ -725,6 +728,10 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
     tau_up= {(int(t*dt), t, "up"): tau[int(t*dt), t, "up"].X for t in range(T)}
     tau_down = {(int(t*dt), t, "down"): tau[int(t*dt), t, "down"].X for t in range(T)}
 
+    # check_phantom_evs(lam, bias, real_lam, dt, hours=(1, 2, 3, 14, 15, 17))
+    # check_margin_routing(sens_up, bias, lam, bias_margin_up, p_rate, dt, hours=(1, 2, 3, 14, 15, 17))
+    # check_margin_routing(sens_down, bias, lam, bias_margin_down, p_rate, dt, hours=(1, 2, 3, 14, 15, 17))
+
     print("tau_up:", tau_up)
     print("tau_down:", tau_down)
     print("qexpress_up:", [qexpr_up[t].getValue() for t in range(T)])
@@ -732,10 +739,69 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
 
     # if DP == "CDP":
     #     bid_up, bid_down = arrival_bias_propagation(status,T,lam,z,y,eps,next_charge,next_slack,
-    #             flex_state,p_rate,r_up_x,r_down_x,kappa_h,tau_up,tau_down,T_h,H,price_up,price_down,projection_error,DP)
+    #             flex_state,p_rate,r_up_x,r_down_x,kappa_h,tau_up,tau_down,T_h,H,price_up,price_down,bias_p,DP)
 
 
     return z, y, bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol
+
+
+
+# =====================================================================
+# Check 1: phantom EVs (run outside cooptimization, right after the CDP
+# estimate). lam_hat, bias: (n_states, T) from estimate_arrival_rate_cdp;
+# lam_true: (n_states, T) true rates used to generate the data.
+# =====================================================================
+def check_phantom_evs(lam_hat, bias, lam_true, dt, hours=(1, 2, 3, 14, 15, 17)):
+    lam_bar = lam_hat - bias                      # unprojected (unbiased) estimate
+    for h in hours:
+        ts = [t for t in range(lam_hat.shape[1]) if int(t * dt) == h]
+        est = lam_hat[:, ts].sum()
+        unb = lam_bar[:, ts].sum()
+        true = lam_true[:, ts].sum()
+        bias_sum = bias[:, ts].sum()
+        n_pos = int((lam_hat[:, ts] > 0).sum())
+        n_clip = int((bias[:, ts] > 0).sum())
+        print(f"hour {h:2d}: sum lam_true={true:6.2f}  sum lam_hat={est:6.2f} sum bias={bias_sum:6.2f} "
+              f"sum lam_bar={unb:6.2f}  phantom={est - true:+6.2f}  "
+              f"#states>0={n_pos}  #clipped={n_clip}")
+
+
+# =====================================================================
+# Check 2: is the bias margin being routed away? Paste at the end of
+# cooptimization, after m.optimize() (it uses the local variables there).
+# =====================================================================
+def check_margin_routing(sens_up, bias, lam, bias_margin_up, p_rate, dt,
+                         hours=(1, 2, 3, 14, 15, 17), small=0.5):
+    """
+    For each hour compares:
+      - the bias margin actually used, p_rate * sum sens * b
+      - the phantom contribution of small positive estimates, p_rate * sum sens * lam_hat
+      - the average sensitivity of clipped columns vs small-positive columns.
+    If clipped columns have much lower sensitivity than small-positive ones,
+    the optimizer is routing the offset where it does not count.
+    """
+    for h in hours:
+        margin, phantom = 0.0, 0.0
+        s_clip, s_pos = [], []
+        for (t, k, j), expr in sens_up.items():
+            if int(t * dt) != h:
+                continue
+            s = expr.getValue()
+            if bias[j, k] > 0:
+                s_clip.append(s)
+                margin += p_rate * s * bias[j, k]
+            elif 0 < lam[j, k] < small:
+                s_pos.append(s)
+                phantom += p_rate * s * lam[j, k]
+        used = sum(bias_margin_up[t].getValue() for t in range(len(bias_margin_up))
+                   if int(t * dt) == h) * p_rate
+        print(f"hour {h:2d}: margin used={used:8.2f}  (recomputed {margin:8.2f})  "
+              f"phantom reserve from small lam_hat={phantom:8.2f}  "
+              f"mean sens clipped={np.mean(s_clip) if s_clip else float('nan'):.3f}  "
+              f"mean sens small-positive={np.mean(s_pos) if s_pos else float('nan'):.3f}")
+
+# Inside cooptimization, after m.optimize():
+#   check_margin_routing(sens_up, bias, lam, bias_margin_up, p_rate, dt)
 
 def error_log(lam, real_lam, sigma, status, T):
     """Print estimation-error and z-score diagnostics for the first ``T`` steps.
@@ -851,6 +917,7 @@ if __name__ == "__main__":
     parser.add_argument("--path", type=Path, default=None, help="Path to load control policy from.")
     parser.add_argument("--DP", type=str, default=None, help="Whether to apply DP state privatization (build_DPevent_records)")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")
+    parser.add_argument("--L", type=int, default=2, help="Mean delay")
     args = parser.parse_args()
     eps = args.eps
     scale_stats = args.scale
@@ -872,13 +939,14 @@ if __name__ == "__main__":
     price_bup = fcrd_down_matrix.mean(axis=0)
     price_bdown = fcrd_up_matrix.mean(axis=0)
     projection_error = None
+    L = args.L
 
     #H_matrix = None
 
     if DP == "LDP" or DP == "LDPnB" :
         print("Loading lambda inference results...")
         try:
-            filename = f"data/seed{seed}/lambda_inference_{dt:.2f}_{eps}_{H}_{int(scale_stats)}.pkl"
+            filename = f"data/seed{seed}/lambda_estimate_eps{eps}_L{L}.pkl"
 
             with open(filename, "rb") as f:
                 data = pickle.load(f)
@@ -947,7 +1015,7 @@ if __name__ == "__main__":
 
             #H_matrix = build_rr_matrix(eps, len(status))
 
-            filename = f"data/seed{seed}/lambda_inference_{dt:.2f}_{eps}_{H}_{int(scale_stats)}.pkl"
+            filename = f"data/seed{seed}/lambda_estimate_eps{eps}_L{L}.pkl"
             with open(filename, "wb") as f:
                 pickle.dump(data, f)
             print(f"Saved results to {filename}")
@@ -998,8 +1066,11 @@ if __name__ == "__main__":
     beta = 0.1 
 
     z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization(
-        lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, DP=DP, beta=beta
+        lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
     )
+
+    # f_up, f_dn, joint = true_success(z, y, bid_up, bid_down, Mz_sol, My_sol,
+    #                              lam, real_lam, flex_state, p_rate, dt, T)
 
     if bid_up is not None:
 
@@ -1030,7 +1101,10 @@ if __name__ == "__main__":
         os.makedirs(f"results/seed{seed}", exist_ok=True)
 
         if eps is not None:
-            path = f"results/seed{seed}/SOC_B_policy_results_DP_eps{eps}_{scale_stats}_{DP}_{1-beta}.pkl" #{1-beta}.
+            if DP == "LDP":
+                path = f"results/seed{seed}/SOC_B_policy_results_DP_eps{eps}_L{L}_{scale_stats}_{DP}_{1-beta}.pkl" #{1-beta}
+            else:
+                path = f"results/seed{seed}/SOC_B_policy_results_DP_eps{eps}_{scale_stats}_{DP}_{1-beta}.pkl" #{1-beta}.
         else:
             path = f"results/seed{seed}/SOC_B_policy_results_{int(scale_stats)}_{1-beta}.pkl" #{1-beta}
 
@@ -1046,6 +1120,7 @@ if __name__ == "__main__":
             "Mz": Mz_sol,
             "My": My_sol,
             "T": T,
+            "bias": projection_error,
         }
         with open(path, "wb") as f:
             pickle.dump(results, f, protocol=pickle.HIGHEST_PROTOCOL)
