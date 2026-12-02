@@ -1,28 +1,19 @@
 #!/bin/sh
 #BSUB -q hpc   # a queue to submit job to: hpc / gpua100 / gpuv100...
-#BSUB -J LDP9
+#BSUB -J LDP10
 #BSUB -n 1
 #BSUB -R "span[hosts=1]"
 #BSUB -R "rusage[mem=32GB]"
 #BSUB -M 32GB  
-### wall-time 24 hr
 #BSUB -W 30:00
-
-### Doesnt overwrite, just makes new.
 #BSUB -o LSFlogs/%J_Output.out
 #BSUB -e LSFlogs/%J_Error.err
-
-
-
-  
 source PACCEVreserve/bin/activate
 module load python3/3.11.9   
 module load  matplotlib/3.8.4-numpy-1.26.4-python-3.11.9  
 module load pandas/2.2.2-python-3.11.9
 module load scipy/1.13.0-python-3.11.9
 module load gurobipy/gurobi-12.0.1-python-3.11.9 
-
-## B simulations ##
 set -e
 # 1043 1044 1045 1046 1222 1224 1226 1228 1230 1235
 # 1240 1500 1550 1600 1650
@@ -48,18 +39,18 @@ EPS_LIST=(8.0 4.0 2.0 1.0 0.5)
 # done
 
 SEEDS_test=(2718 3141 4096 5381 6029 7919 8191 9973 10007 12345 20240 31337 42424 65537)
-L_LIST=(2 4 6 8 14 24)
+L_LIST=(4 6 8 14 24) #2
 
 for SEED in "${SEEDS[@]}"; do
     OUTDIR="results/seed${SEED}"
     mkdir -p "$OUTDIR"
 
-    for EPS in "${EPS_LIST[@]}"; do
-        echo "=== seed ${SEED}, eps ${EPS} ==="
-       
-
-        for L in "${L_LIST[@]}"; do
+    for L in "${L_LIST[@]}"; do
             echo "=== seed ${SEED}, eps ${EPS}, L ${L} ==="
+
+        for EPS in "${EPS_LIST[@]}"; do
+            echo "=== seed ${SEED}, eps ${EPS} ==="
+        
             python -u src/SOC_deviation_model.py --scale 100 --eps ${EPS} --DP LDP --L ${L} --seed ${SEED}
 
             i=0

@@ -1,38 +1,3 @@
-"""
-Aggregate SOC bid-validation summaries over
-    (a) privacy-noise realizations  ("seed")   and
-    (b) future / out-of-sample day realizations ("test").
-
-Expected layout (same file names as before inside each folder):
-
-    results/
-        seed1042/
-            test0/SOC_B_bidvalidation_summary_records_eps1.0_100_CDP_0.9.csv
-            test1/...
-            test2/...
-        seed1043/
-            test0/...
-        ...
-
-If a seed folder has no test*/ sub-folders, the seed folder itself is read as a
-single test realization (test 0).  Files without eps in the name (no-privacy
-reference, Oracle) are looked up in: test folder -> seed folder -> results/.
-
-For every metric x[s, t] (seed s, test realization t) the script reports
-
-    mean       grand mean over all (s, t)
-    noise_std  spread caused by the PRIVACY NOISE, test realization held fixed:
-               sqrt( mean over t of  Var_s x[s,t] )
-    test_std   spread caused by the FUTURE DAYS, noisy training realization
-               held fixed:  sqrt( mean over s of  Var_t x[s,t] )
-    total_std  plain std over all (s, t) runs
-
-Variances are averaged, then square-rooted (not an average of stds).
-
-Usage:
-    python plot/SOC_seed_analysis.py
-    python plot/SOC_seed_analysis.py --results-dir results --target 0.9
-"""
 from __future__ import annotations
 
 import argparse
@@ -49,6 +14,13 @@ from matplotlib.ticker import MaxNLocator
 import numpy as np
 import pandas as pd
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from EV_record_generator import delay_pmf
+
+
 ROOT = Path(__file__).resolve().parents[1]
 NO_PRIVACY_EPS = 12  # same convention as the existing plot script
 
@@ -58,6 +30,8 @@ METHOD_PATTERNS = {
     "CDP90":    f"{PREFIX}_eps*_100_CDP_0.9.csv",
     "LDP":      f"{PREFIX}_eps*_100_LDP_0.9.csv",
 }
+
+DELAY_PATTERN = f"{PREFIX}_eps*_L*_100_LDP_0.9.csv"
 
 EXTRA_FILES = {
     "LDP":      f"{PREFIX}_0.9.csv",
@@ -76,13 +50,36 @@ SCALAR_METRICS = [
     "negative_flow_pct",         # only filled for NEG_FLOW_METHODS
 ]
 
+COLORS = {
+    # CDP: purple family, dark -> mid -> light
+    "CDP90": "#6A3D9A",
+    "LDP": "#7CAE00",
+
+    # Standalone, clearly outside both families
+    "NPE":     "#0072B2",   # vermillion
+    "Oracle":  "#2F2F2F",   # near-black
+}
+
+MARKERS = {
+     "CDP90": "s", 
+     "LDP": "^", "Oracle": "v",
+}
+LABELS = {
+    "CDP90": "CDP",
+    "NPE": "NPE",
+    "LDP": "Delay", "Oracle": "Oracle",
+}
+METHOD_ORDER = ["NPE","CDP90", "Oracle" ] #"Oracle",
+
+
 # negative-flow percentage is computed only for these methods
-NEG_FLOW_METHODS = ["CDP90","NPE", "LDP"]
+NEG_FLOW_METHODS = ["CDP90","LDP"]
 NEG_FLOW_DENOM = 90 * 24 *2*144        # 90 scenarios x 24 hours x 2 variables x 144 states (up/down)
 ZERO_BID_TOL    = 1       # kW, below this the bid counts as zero
 SMALL_BID_KW    = 1000.0     # kW, minimum FCR-D bid (~1 MW)
-ZERO_BID_COLOR  = "0.88"     # light grey
-SMALL_BID_COLOR = "#fff2b3"  # light yellow
+ZERO_BID_COLOR  = "#B0B0B0"     # light grey
+SMALL_BID_COLOR = "#b0d0ec"  # light yellow
+BID_COLOR = "#005F73"
 
 # --------------------------------------------------------------------------
 # reading
@@ -103,7 +100,7 @@ def read_one(path: Path, target: float) -> tuple[dict, np.ndarray, np.ndarray]:
     bid_hourly = (df["bid_up"] + df["bid_down"]).to_numpy(dtype=float)  # per hour
     scalars = {
         "objective_value": float(df["net_profit_mean"].mean()),
-        "empirical_feasibility": float(hourly[bid_hourly > ZERO_BID_TOL].mean()),
+        "empirical_feasibility": float(hourly[bid_hourly > ZERO_BID_TOL].mean()) if (bid_hourly > ZERO_BID_TOL).any() else float("nan"), 
         "worst_hour_success": float(hourly.min()),
         "hours_below_target": int((hourly < target).sum()),
         "total_bid_kw": float((df["bid_up"] + df["bid_down"]).sum()),
@@ -123,17 +120,6 @@ def negative_flow_pct(df: pd.DataFrame) -> float:
 
 
 def find_extra(name: str, td: Path, sd: Path, results_dir: Path, test: int) -> Path | None:
-    """
-    Locate a file that does not depend on the privacy seed (Oracle, no-privacy).
-    Search order (first hit wins):
-        results/seed<S>/test<T>/        (same folder as the private results)
-        results/seed<S>/
-        results/test<T>/                (one Oracle file per test realization)
-        results/oracle/test<T>/
-        results/oracle/                 (one shared file)
-        results/                        (one shared file)
-        results/NPE/                    (one shared file)
-    """
     folders = [td, sd]
     for base in (results_dir, results_dir / "oracle", results_dir / "NPE"):
         if base.is_dir():
@@ -184,6 +170,8 @@ def collect(results_dir: Path, target: float):
  
             for method, pattern in METHOD_PATTERNS.items():
                 for path in sorted(td.glob(pattern), key=parse_eps):
+                    if "_L" in path.name:      # delay files are handled by delay_table()
+                        continue
                     add(seed, test, method, parse_eps(path), path)
  
             for method, name in EXTRA_FILES.items():
@@ -275,30 +263,91 @@ def pm_table(agg, metric, scale=1.0, fmt="{:.1f}"):
     wide.columns = [eps_label(e) for e in wide.columns]
     return wide
 
+def parse_L(path: Path) -> int:
+    m = re.search(r"_L(\d+)", path.stem)
+    return int(m.group(1)) if m else -1
 
+
+def mean_wait(eps: float, L: int) -> float:
+    """Expected waiting time under the delay pmf.
+    ASSUMPTION: delay_pmf(eps, L) is an array with pmf[k] = P(wait = k)."""
+    pmf = np.asarray(delay_pmf(eps, L), dtype=float)
+    return float((np.arange(len(pmf)) * pmf).sum())
+
+def print_delay_negative_flow(results_dir: Path, target: float, L: int | None = None):
+    """Delay negative flow [%] per eps.
+    L given -> only that L. L=None -> one column per L plus an 'avg over L' column,
+    and a final row 'avg over eps'."""
+    runs = load_delay_runs(results_dir, target)
+    if runs.empty:
+        print("No Delay files found.")
+        return
+    runs = runs.groupby(["eps", "L"], as_index=False)["neg_flow_pct"].mean()
+
+    if L is not None:
+        runs = runs[runs["L"] == L]
+        if runs.empty:
+            print(f"No Delay files with L={L}.")
+            return
+        t = runs.set_index("eps")["neg_flow_pct"].sort_index(ascending=False).to_frame(f"L={L}")
+        t.loc["avg over eps"] = t[f"L={L}"].mean()
+    else:
+        t = runs.pivot(index="eps", columns="L", values="neg_flow_pct")
+        t = t.sort_index(ascending=False)
+        t.columns = [f"L={c}" for c in t.columns]
+        t["avg over L"] = t.mean(axis=1)
+        t.loc["avg over eps"] = t.mean(axis=0)
+
+    print(f"\n=== Delay negative flow [%]{'' if L is None else f' (L={L})'} ===")
+    print(t.to_string(float_format=lambda v: f"{v:.4f}"))
+    return t
+
+def print_delay_table(results_dir: Path, agg: pd.DataFrame, target: float):
+    """One table for Delay: delta, mean wait, bid volume and profit relative to NPE,
+    for each (eps, L). Means are taken over all seeds / test realizations."""
+    runs = load_delay_runs(results_dir, target)
+    if runs.empty:
+        print("No Delay files found; skipping delay table.")
+        return
+    runs = runs.groupby(["eps", "L"], as_index=False).mean()
+
+    npe = agg[(agg["method"] == "NPE") & (agg["eps"] >= NO_PRIVACY_EPS)]
+    if npe.empty:
+        print("No NPE results found; cannot normalise the delay table.")
+        return
+    npe_profit = float(npe.iloc[0]["objective_value_mean"])
+    npe_bid = float(npe.iloc[0]["total_bid_kw_mean"])
+
+    runs = runs.sort_values(["eps", "L"], ascending=[False, True])
+
+    print(r"\begin{table}[t]")
+    print(r"\centering")
+    print(r"\caption{Delay: $\delta$, mean wait, bid volume and profit relative to NPE.}")
+    print(r"\begin{tabular}{rrrrrr}")
+    print(r"\toprule")
+    print(r"$\epsilon$ & $L$ & $\delta$ & Mean wait & Bid vol.\ [\% NPE] & Profit [\% NPE] \\")
+    print(r"\midrule")
+    prev_eps = None
+    for r in runs.itertuples():
+        if prev_eps is not None and r.eps != prev_eps:
+            print(r"\midrule")
+        prev_eps = r.eps
+        L = int(r.L)
+        delta = delay_pmf(r.eps, L)[0]
+        print(f"{r.eps:g} & {L} & {delta:.4f} & {mean_wait(r.eps, L):.2f} & "
+              f"{100 * r.bid_kw / npe_bid:.1f} & {100 * r.profit / npe_profit:.1f} \\\\")
+    print(r"\bottomrule")
+    print(r"\end{tabular}")
+    print(r"\label{tab:delay}")
+    print(r"\end{table}")
+
+    runs.to_csv(results_dir / "seed_analysis" / "delay_table_raw.csv", index=False)
+
+
+    
 # --------------------------------------------------------------------------
 # plotting
 # --------------------------------------------------------------------------
-COLORS = {
-    # CDP: purple family, dark -> mid -> light
-    "CDP90": "#6A3D9A",
-    "LDP": "#7CAE00",
-
-    # Standalone, clearly outside both families
-    "NPE":     "#D55E00",   # vermillion
-    "Oracle":  "#222222",   # near-black
-}
-
-MARKERS = {
-     "CDP90": "s", 
-     "LDP": "^", "Oracle": "v",
-}
-LABELS = {
-    "CDP90": "CDP",
-    "NPE": "NPE",
-    "LDP": "Delay", "Oracle": "Oracle",
-}
-METHOD_ORDER = ["NPE","CDP90", "Oracle" ] #"Oracle",
 
 
 def set_style():
@@ -400,12 +449,12 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
             
             if metric == "empirical_feasibility" and f"{WH}_mean" in sub.columns:
                 print(f"Plotting worst-hour success for {m}: {sub[f'{WH}_mean'].to_numpy()}")
-                ax.plot(x, sub[f"{WH}_mean"].to_numpy() * scale, color=COLORS[m],
+                ax.plot(x, sub[f"{WH}_mean"].to_numpy() * scale, color=COLORS[m], alpha=0.8,
                         marker=MARKERS[m], ms=4, mfc="white", ls="-.", lw=1.5)
                 draw_bands(ax, x, sub[f"{WH}_mean"].to_numpy() * scale,
                            z * sub[f"{WH}_noise_std"].to_numpy() * scale,
                            z * sub[f"{WH}_test_std"].to_numpy() * scale,
-                           COLORS[m], log=use_log,
+                           COLORS[m],  log=use_log,
                            ymax=100.0 if metric == "empirical_feasibility" else None)
 
         ax.set_ylabel(f"{name} {unit}")
@@ -528,7 +577,6 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
     if not eps_here:
         return
 
-    BID_COLOR = "0.30"
 
     # one common right-axis range for all panels of this figure
     sub_e = sub[sub["eps"].isin(eps_here)]
@@ -590,14 +638,14 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
             else:
                 continue
             ax.axvspan(max(h_i - 0.5, x_lo), min(h_i + 0.5, x_hi),
-                       color=col, lw=0, zorder=0)
+                       color=col, alpha=0.8,lw=0, zorder=0)
 
         ax.plot(h, y, color=color, lw=2)
         ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
                         color=color, alpha=0.22, lw=0)
         ax.plot(h, np.clip(y + test, 0, 100), color=color, ls="--", lw=1.0)
         ax.plot(h, np.clip(y - test, 0, 100), color=color, ls="--", lw=1.0)
-        ax.axhline(target * 100, color="red", lw=1, ls="--", alpha=1)
+        ax.axhline(target * 100, color="#E63946", lw=1, ls="--", alpha=1)
         ax.set_ylim(*ylims[e])
         ax.set_title("No privacy" if e >= NO_PRIVACY_EPS else rf"$\epsilon={e:g}$", pad=2)
         ax.set_xticks(range(0, 24, 2))
@@ -627,12 +675,12 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
              rotation=270, va="center", ha="center")
     fig.suptitle(LABELS[method], y=1.0, va="top", fontsize=11)
     fig.legend(handles=band_handles(z) + [
-                Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
                 Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
                         label="Avg. bid volume (right axis)"),
-                Patch(facecolor=BID_COLOR, alpha=0.2, label="Bid volume: privacy-noise spread"),
+                #Patch(facecolor=BID_COLOR, alpha=0.2, label="Bid volume: privacy-noise spread"),
                 Patch(facecolor=ZERO_BID_COLOR, label="No bid"),
-                Patch(facecolor=SMALL_BID_COLOR, label="Bid < 1 MW")],
+                Patch(facecolor=SMALL_BID_COLOR, label="Bid < 1 MW"),
+                Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}")],
                loc="upper center", ncol=2,
                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
                fontsize=10.5, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
@@ -642,97 +690,7 @@ def plot_hourly(hourly_agg, method, out_dir, eps_list, z, target):
                     bbox_inches="tight", pad_inches=0.02, **kw)
     plt.close(fig)
 
-
-# def plots_hourly(hourly_agg, method, out_dir, eps_list, z, target):
-#     """One panel per eps, stacked vertically. Every panel has its own y-range and
-#     its height is proportional to that range (same inches per % point)."""
-#     sub = hourly_agg[hourly_agg["method"] == method]
-#     eps_here = sorted([e for e in sub["eps"].unique()
-#                        if  (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True) #or e == 2.0 #(e == 8.0  or e == 0.5 or e == NO_PRIVACY_EPS) and 
-                       
-#     if not eps_here:
-#         return
-
-#     # ---- 1) data and independent y-range per panel ----
-#     data, ylims = {}, {}
-#     for e in eps_here:
-#         d = sub[sub["eps"] == e].sort_values("hour")
-#         y = d["success_mean"].to_numpy() * 100
-#         noise = z * d["noise_std"].fillna(0).to_numpy() * 100
-#         test = z * d["test_std"].fillna(0).to_numpy() * 100
-#         data[e] = (d["hour"].to_numpy(), y, noise, test)
-#         low = np.min(np.clip(y - np.maximum(noise, test), 0, 100))
-#         ylims[e] = (min(85,max(0.0, np.floor((low - 3) / 5) * 5)), 101.0)
-
-
-#     # ---- 2) layout in inches ----
-#     in_per_pct = 0.024            # panel height per % point (span 100 -> 2.4 in)
-#     h_min = 0.9                   # never smaller than this
-#     ax_w = 3.5                    # panel width
-#     gap_in = 0.28                 # space between panels (holds the panel title)
-#     left_in, right_in = 0.55, 0.1
-#     bottom_in = 0.45              # x tick labels + "Hour"
-#     top_in = 0.75                 # suptitle + legend + first panel title
-
-#     heights = [max(h_min, in_per_pct * (ylims[e][1] - ylims[e][0])) for e in eps_here]
-
-#     # NEW: the stack must be tall enough to hold the y label (~1.7 in)
-#     min_stack = 1.7
-#     stack = sum(heights) + gap_in * (len(eps_here) - 1)
-#     if stack < min_stack:
-#         scale = (min_stack - gap_in * (len(eps_here) - 1)) / sum(heights)
-#         heights = [h * scale for h in heights]
-#         stack = min_stack
-#     fig_w = ax_w + left_in + right_in
-#     fig_h = sum(heights) + gap_in * (len(eps_here) - 1) + bottom_in + top_in
-#     fig = plt.figure(figsize=(fig_w, fig_h))
-
-#     color = COLORS[method]
-#     axes, top = [], fig_h - top_in
-#     for i, (e, hgt) in enumerate(zip(eps_here, heights)):
-#         bottom = top - hgt
-#         ax = fig.add_axes([left_in / fig_w, bottom / fig_h, ax_w / fig_w, hgt / fig_h],
-#                           sharex=axes[0] if axes else None)
-#         top = bottom - gap_in
-#         axes.append(ax)
-
-#         h, y, noise, test = data[e]
-#         ax.plot(h, y, color=color, lw=2)
-#         ax.fill_between(h, np.clip(y - noise, 0, 100), np.clip(y + noise, 0, 100),
-#                         color=color, alpha=0.22, lw=0)
-#         ax.plot(h, np.clip(y + test, 0, 100), color=color, ls="--", lw=1.0)
-#         ax.plot(h, np.clip(y - test, 0, 100), color=color, ls="--", lw=1.0)
-#         ax.axhline(target * 100, color="red", lw=1, ls="--", alpha=1)
-#         ax.set_ylim(*ylims[e])
-#         ax.set_title("No privacy" if e >= NO_PRIVACY_EPS else rf"$\epsilon={e:g}$", pad=2)
-#         ax.set_xticks(range(0, 24, 3))
-#         ax.set_xticks(range(24), minor=True)
-#         ax.tick_params(axis="both", pad=1.5)
-#         ax.grid(True, which="major", alpha=0.3)
-#         ax.grid(True, which="minor", alpha=0.12)
-#         if i < len(eps_here) - 1:                 # x labels only on the bottom panel
-#             ax.tick_params(axis="x", labelbottom=False)
-
-#     fig.supxlabel("Hour", y=0.0, va="bottom")
-#     fig.supylabel("Success [%]", x=0.0, ha="left")
-#     fig.suptitle(LABELS[method], y=1.0, va="top", fontsize=11)
-#     fig.legend(handles=band_handles(z) + [Line2D([0], [0], color="red", ls="--", lw=1,
-#                label=f"Target {target:.0%}")],
-#                loc="upper center", ncol=3,
-#                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
-#                fontsize=11, handlelength=1.2, columnspacing=0.5, borderpad=0.1)
-
-#     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})):
-#         fig.savefig(out_dir / f"hourly_success_{method}.{ext}",
-#                     bbox_inches="tight", pad_inches=0.02, **kw)
-#     plt.close(fig)
-
 def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
-    """One panel per eps, stacked vertically. Every panel shows all methods in `methods`
-    (each with its own colour): success probability with noise band and test spread
-    (left axis) and the average bid volume bid_mean (right axis, dash-dotted).
-    Every panel has its own success y-range, fitted to all methods, and its height
-    is proportional to that range (same inches per % point)."""
     if isinstance(methods, str):               # still works with a single method
         methods = [methods]
     sub = hourly_agg[hourly_agg["method"].isin(methods)]
@@ -740,8 +698,6 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
                        if (e in set(eps_list) or e >= NO_PRIVACY_EPS)], reverse=True)
     if not eps_here:
         return
-
-    BID_COLOR = "0.30"   # only used for the legend entry
 
     # one common right-axis range for all panels and methods of this figure
     sub_e = sub[sub["eps"].isin(eps_here)]
@@ -815,7 +771,7 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
                 else:
                     continue
                 ax2.axvspan(max(h_i - 0.5, x_lo), min(h_i + 0.5, x_hi),
-                            color=col, lw=0, zorder=0)
+                            color=col,alpha=0.8, lw=0, zorder=0)
 
         for m in methods:
             if (e, m) not in data:
@@ -854,12 +810,13 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
     method_handles = [Line2D([0], [0], color=COLORS[m], lw=2, label=LABELS[m])
                       for m in methods]
 
-    fig.legend(handles=method_handles + band_handles(z) + [
-                Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}"),
+    fig.legend(handles=method_handles  + [
+
                 Line2D([0], [0], color=BID_COLOR, ls="-.", lw=1.3,
-                        label="Avg. bid volume (right axis)"),
+                                label="Avg. bid volume (right axis)"),
                 Patch(facecolor=ZERO_BID_COLOR, label="No bid"),
-                Patch(facecolor=SMALL_BID_COLOR, label="Bid < 1 MW")],
+                Patch(facecolor=SMALL_BID_COLOR, label="Bid < 1 MW"),
+                Line2D([0], [0], color="red", ls="--", lw=1, label=f"Target {target:.0%}")]+ band_handles(z),
                loc="upper center", ncol=3,
                bbox_to_anchor=(0.5, 1 - 0.26 / fig_h), frameon=False,
                fontsize=10.5, handlelength=1.2, columnspacing=0.8, borderpad=0.1)
@@ -870,32 +827,15 @@ def plots_hourly(hourly_agg, methods, out_dir, eps_list, z, target):
                     bbox_inches="tight", pad_inches=0.02, **kw)
     plt.close(fig)
 
-def seed_failure_counts(hourly: pd.DataFrame, target: float, tol: float = 0.0):
-    """For each (method, eps): how many privacy-noise seeds miss the target in
-    how many hours. A seed's hourly success is first averaged over its test
-    realizations, so the count reflects the noise realization, not test-day luck.
-    tol lets you ignore tiny shortfalls (e.g. tol=0.01 counts 89.2% as a miss,
-    89.5% as OK for a 90% target)."""
-    seed_h = (hourly.groupby(["method", "eps", "seed", "hour"])["success"]
-                    .mean().reset_index())
-    seed_h["fail"] = seed_h["success"] < (target - tol)
-    per_seed = (seed_h.groupby(["method", "eps", "seed"])
-                      .agg(hours_failed=("fail", "sum"),
-                           worst_hour=("success", "min"))
-                      .reset_index())
-
-    # histogram: number of seeds failing in exactly k hours
-    hist = (per_seed.groupby(["method", "eps", "hours_failed"]).size()
-                    .unstack(fill_value=0))
-    hist.columns = [f"{int(k)}h_failed" for k in hist.columns]
-
-    summary = (per_seed.groupby(["method", "eps"])
-               .agg(n_seeds=("seed", "nunique"),
-                    seeds_with_failure=("hours_failed", lambda s: int((s > 0).sum())),
-                    mean_hours_failed=("hours_failed", "mean"),
-                    max_hours_failed=("hours_failed", "max"),
-                    worst_success=("worst_hour", "min")))
-    return per_seed, summary.join(hist).reset_index()
+def load_delay_runs(results_dir: Path, target: float) -> pd.DataFrame:
+    rows = []
+    for path in sorted(results_dir.rglob(DELAY_PATTERN)):
+        scalars, _, _ = read_one(path, target)
+        rows.append({"eps": parse_eps(path), "L": parse_L(path),
+                     "profit": scalars["objective_value"],
+                     "bid_kw": scalars["total_bid_kw"],
+                     "neg_flow_pct": scalars["negative_flow_pct"]})
+    return pd.DataFrame(rows)
 
 def main() -> None:
     ap = argparse.ArgumentParser()
@@ -932,25 +872,6 @@ def main() -> None:
     agg = (agg.drop(columns=[c for c in agg.columns if c.startswith("worst_hour_success_")])
             .merge(wh, on=["method", "eps"], how="left"))
 
-    per_seed_fail, fail_summary = seed_failure_counts(hourly, args.target)
-    per_seed_fail.to_csv(out_dir / "per_seed_hours_failed.csv", index=False)
-    fail_summary.to_csv(out_dir / "seed_failure_counts.csv", index=False)
-
-    # print(f"\n=== Noise seeds missing the {args.target:.0%} target: "
-    #       f"#seeds failing / #seeds (mean hours failed) ===")
-    # fs = fail_summary.copy()
-    # fs["cell"] = fs.apply(lambda r: f"{r.seeds_with_failure}/{r.n_seeds} "
-    #                                 f"({r.mean_hours_failed:.1f}h)", axis=1)
-    # w = fs.pivot(index="method", columns="eps", values="cell")
-    # w = w[sorted(w.columns, reverse=True)]
-    # w.columns = [eps_label(e) for e in w.columns]
-    # print(w.to_string())
-
-    # print("\n=== Histogram: number of seeds failing in exactly k hours ===")
-    # hist_cols = [c for c in fail_summary.columns if c.endswith("h_failed")]
-    # print(fail_summary[["method", "eps", "n_seeds"] + hist_cols]
-    #       .sort_values(["method", "eps"], ascending=[True, False])
-    #       .to_string(index=False))
 
     per_run.to_csv(out_dir / "per_run_scalars.csv", index=False)
     hourly.to_csv(out_dir / "per_run_hourly.csv", index=False)
@@ -960,26 +881,30 @@ def main() -> None:
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", 50)
 
-    # print("\nCell format: mean (±std from privacy noise / ±std from future days)")
-    # tables = [
-    #     ("Objective value [EUR/day]", "objective_value", 1.0, "{:.0f}"),
-    #     ("Mean bid success probability [%]", "empirical_feasibility", 100.0, "{:.1f}"),
-    #     ("Worst-hour success probability [%]", "worst_hour_success", 100.0, "{:.1f}"),
-    #     ("Hours below target [count]", "hours_below_target", 1.0, "{:.1f}"),
-    #     ("Total bid volume [MW]", "total_bid_kw", 1.0, "{:.1f}"),
-    #     ("Negative flow [% of 90*24]", "negative_flow_pct", 1.0, "{:.2f}"),
-    # ]
-    # for title, metric, scale, fmt in tables:
-    #     if metric == "negative_flow_pct":
-    #         a = agg[agg["method"].isin(NEG_FLOW_METHODS)]
-    #         if a[f"{metric}_mean"].isna().all():
-    #             continue
-    #         t = pm_table(a, metric, scale, fmt)
-    #     else:
-    #         t = pm_table(agg, metric, scale, fmt)
-    #     print(f"\n=== {title} ===")
-    #     print(t.to_string())
-    #     t.to_csv(out_dir / f"table_{metric}.csv")
+    print("\nCell format: mean (±std from privacy noise / ±std from future days)")
+    tables = [
+        ("Objective value [EUR/day]", "objective_value", 1.0, "{:.0f}"),
+        ("Mean bid success probability [%]", "empirical_feasibility", 100.0, "{:.1f}"),
+        ("Worst-hour success probability [%]", "worst_hour_success", 100.0, "{:.1f}"),
+        ("Hours below target [count]", "hours_below_target", 1.0, "{:.1f}"),
+        ("Total bid volume [MW]", "total_bid_kw", 1.0, "{:.1f}"),
+        ("Negative flow [% of 90*24]", "negative_flow_pct", 1.0, "{:.2f}"),
+    ]
+    for title, metric, scale, fmt in tables:
+        if metric == "negative_flow_pct":
+            print(f"method in aggregate: {agg['method'].unique()}")
+            a = agg[agg["method"].isin(NEG_FLOW_METHODS)]
+            if a[f"{metric}_mean"].isna().all():
+                continue
+            t = pm_table(a, metric, scale, fmt)
+        else:
+            t = pm_table(agg, metric, scale, fmt)
+        print(f"\n=== {title} ===")
+        print(t.to_string())
+        t.to_csv(out_dir / f"table_{metric}.csv")
+
+    print_delay_negative_flow(args.results_dir, args.target)          # all L, plus averages
+    print_delay_negative_flow(args.results_dir, args.target, L=4)     # fixed L
 
     if not args.no_plots:
         set_style()
@@ -990,6 +915,7 @@ def main() -> None:
         plot_comparison(agg, fig_dir, eps_list, args.band_z, args.pct_oracle, args.log)
         #plot_negative_flow(agg, fig_dir, eps_list, args.band_z)
         print_negative_flow_table(agg, eps_list)
+        print_delay_table(args.results_dir, agg, args.target)
         for method in agg["method"].unique():
             plot_hourly(hourly_agg, method, fig_dir, eps_list, args.band_z, args.target)
 

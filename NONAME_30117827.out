@@ -1,0 +1,52 @@
+JOBID      USER    QUEUE      JOB_NAME   NALLOC STAT  START_TIME      ELAPSED
+30115678   aleor   hpc        LDPnCB_P90      1 RUN   Nov 19 14:21    0:43:01
+30112250   aleor   hpc        *B_P90_noB      1 RUN   Nov 19 09:13    5:50:22
+30112252   aleor   hpc        *B_P90_noB      1 RUN   Nov 19 12:31    2:32:11
+30112244   aleor   hpc        *B_P90_noB      1 RUN   Nov 19 09:12    5:51:18
+30115669   aleor   hpc        LDPnCB_P90      1 RUN   Nov 19 13:53    1:11:00
+30115683   aleor   hpc        LDPnCB_P90      0 PEND       -          0:00:00
+30115689   aleor   hpc        LDPnCB_P90      0 PEND       -          0:00:00
+30115693   aleor   hpc        LDPnCB_P90      0 PEND       -          0:00:00
+30115714   aleor   hpc        CDPnCB_P90      0 PEND       -          0:00:00
+30115717   aleor   hpc        CDPnCB_P90      0 PEND       -          0:00:00
+30115719   aleor   hpc        CDPnCB_P90      0 PEND       -          0:00:00
+30115726   aleor   hpc        CDPnCB_P90      0 PEND       -          0:00:00
+30115730   aleor   hpc        CDPnCB_P90      0 PEND       -          0:00:00
+30117827   aleor   hpc        NONAME          0 PEND       -          0:00:00
+
+------------------------------------------------------------
+Sender: LSF System <lsfadmin@hpc.dtu.dk>
+Subject: Job 30117827: <NONAME> in cluster <dcc> Done
+
+Job <NONAME> was submitted from host <hpclogin2> by user <aleor> in cluster <dcc> at Thu Nov 19 15:04:24 2026
+Job was executed on host(s) <n-62-12-3>, in queue <hpc>, as user <aleor> in cluster <dcc> at Thu Nov 19 15:04:25 2026
+</zhome/7d/d/202576> was used as the home directory.
+</zhome/7d/d/202576/PACCEVreserve> was used as the working directory.
+Started at Thu Nov 19 15:04:25 2026
+Terminated at Thu Nov 19 15:04:25 2026
+Results reported at Thu Nov 19 15:04:25 2026
+
+Your job looked like:
+
+------------------------------------------------------------
+# LSBATCH: User input
+bstat
+------------------------------------------------------------
+
+Successfully completed.
+
+Resource usage summary:
+
+    CPU time :                                   0.39 sec.
+    Max Memory :                                 -
+    Average Memory :                             -
+    Total Requested Memory :                     1024.00 MB
+    Delta Memory :                               -
+    Max Swap :                                   -
+    Max Processes :                              -
+    Max Threads :                                -
+    Run time :                                   0 sec.
+    Turnaround time :                            1 sec.
+
+The output (if any) is above this job summary.
+

@@ -1070,9 +1070,14 @@ if __name__ == "__main__":
     #     lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
     # )
 
-    z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization_preprocessed(
-         lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
-    )
+    if DP == "LDP":
+        z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization_preprocessed(
+            lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
+        )
+    else:
+        z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization(
+            lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
+        )
 
 
     # f_up, f_dn, joint = true_success(z, y, bid_up, bid_down, Mz_sol, My_sol,

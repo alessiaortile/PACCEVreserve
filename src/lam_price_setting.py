@@ -41,6 +41,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.optimize import lsq_linear, nnls
 
+from scipy.stats import norm
+
 
 # ============================================================================
 # Market-data utilities
@@ -937,136 +939,82 @@ def estimate_rates_ldp(announced: np.ndarray,D: int):
 # CDP estimator
 # ============================================================================
 
+def redistribute_clipping_bias(lam_bar, D, sigma2_lap, rtol=1e-10, max_iter=200):
+    """lam_bar: unprojected estimate for ONE interval (shape |X|).
+    Returns a nonnegative estimate with the same total as lam_bar."""
+    lam_hat = np.maximum(lam_bar, 0.0)
+    B = (lam_hat - lam_bar).sum()                       # total excess created by clipping
+    if B <= 0:
+        return lam_hat
+    unclipped = lam_bar > 0
+    cap = np.where(unclipped, lam_hat, 0.0)
+    if cap.sum() <= B:                                  # unbiased total <= 0: nothing to keep
+        return np.zeros_like(lam_hat)
+
+    s = np.sqrt(lam_hat / D + sigma2_lap / D**2)        # std of lam_bar (pooled noise)
+    psi = s * norm.pdf(lam_hat / s) - lam_hat * norm.cdf(-lam_hat / s)  # expected clipping bias
+    psi = np.where(unclipped, psi, 0.0)
+
+    total = lambda th: np.minimum(cap, th * psi).sum()
+    lo, hi = 0.0, 1.0
+    while total(hi) < B and hi < 1e12:                  # bracket theta
+        hi *= 2.0
+    for _ in range(max_iter):                           # bisection
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if total(mid) < B else (lo, mid)
+        if hi - lo <= rtol * hi:
+            break
+    g = np.minimum(cap, hi * psi)
+    g *= B / g.sum()                                    # hit B exactly (scale <= 1, so g <= cap)
+    return lam_hat - g
+
 def estimate_arrival_rate_cdp(
-    observed_arrival_rate: np.ndarray,
-    df: pd.DataFrame,
-    states: list[Tuple[int, int]],
-    n_time_steps: int,
-    n_days: int,
-    epsilon: float,
-    seed: int = 42,
+    observed_arrival_rate, df, states, n_time_steps, n_days, epsilon,
+    seed: int = 42, correct_bias: bool = True,
 ):
-    """
-    Estimate arrival rates using a central-DP discrete-Laplace mechanism.
-
-    Independent discrete-Laplace noise is added to daily state-arrival
-    counts before averaging and projecting onto the non-negative orthant.
-
-    Parameters
-    ----------
-    observed_arrival_rate:
-        Empirical state-dependent arrival rates.
-    df:
-        EV-record dataframe containing day, state, and time-step columns.
-    states:
-        EV state space.
-    n_time_steps:
-        Number of time steps in the horizon.
-    n_days:
-        Number of observation days.
-    epsilon:
-        Central-DP privacy budget.
-    seed:
-        Random seed for noise generation.
-
-    Returns
-    -------
-    tuple
-        Private arrival-rate estimates, states, predictive covariance,
-        and estimator covariance.
-    """
     rng = np.random.default_rng(seed)
-
     n_states = len(states)
 
-    # ------------------------------------------------------------------
-    # Recover true daily arrival counts
-    # ------------------------------------------------------------------
+    # ---- true daily arrival counts (unchanged) ----
     days = sorted(df["day"].unique())
-
-    daily_arrivals = np.zeros(
-        (n_days, n_states, n_time_steps),
-        dtype=float,
-    )
-
-    for (state_index, time_step, day,), group in df.groupby(["state_idx", "time_step", "day"]):
-
-        if (state_index >= n_states or time_step >= n_time_steps):
+    daily_arrivals = np.zeros((n_days, n_states, n_time_steps), dtype=float)
+    for (state_index, time_step, day), group in df.groupby(["state_idx", "time_step", "day"]):
+        if state_index >= n_states or time_step >= n_time_steps:
             continue
+        daily_arrivals[days.index(day), int(state_index), int(time_step)] = len(group)
 
-        day_index = days.index(day)
-
-        daily_arrivals[day_index,int(state_index),int(time_step),] = len(group)
-
-    # ------------------------------------------------------------------
-    # Discrete-Laplace mechanism
-    # ------------------------------------------------------------------
+    # ---- discrete-Laplace mechanism, pooled noise (unchanged) ----
     sensitivity = 2.0
     q = np.exp(-epsilon / sensitivity)
+    noise_variance = 2.0 * q / (1.0 - q) ** 2
 
-    noise_variance = (
-        2.0 * q / (1.0 - q) ** 2
-    )
+    def sample_discrete_laplace(rng, q, size):
+        return (rng.geometric(1.0 - q, size=size) - 1) - (rng.geometric(1.0 - q, size=size) - 1)
 
-    def sample_discrete_laplace(
-        rng: np.random.Generator,
-        q: float,
-        size: tuple,
-    ) -> np.ndarray:
-        """
-        Sample a discrete-Laplace random variable.
-        """
-        g1 = (rng.geometric(1.0 - q,size=size,)- 1)
-        g2 = (rng.geometric(1.0 - q,size=size,)- 1)
+    noise = sample_discrete_laplace(rng, q, (n_states, n_time_steps))
+    raw_lambda = (daily_arrivals.sum(axis=0) + noise) / n_days      # unprojected, unbiased
 
-        return g1 - g2
+    # ---- projection ----
+    lambda_clip = np.maximum(raw_lambda, 0.0)
+    clip_excess = lambda_clip - raw_lambda                          # >= 0, nonzero on clipped states
+
+    # move the excess to low-rate unclipped states, keeping the total unbiased
+    lambda_hat = np.column_stack([
+        redistribute_clipping_bias(raw_lambda[:, t], n_days, noise_variance)
+        for t in range(n_time_steps)
+    ])
+    projection_error = np.zeros_like(lambda_hat)                # no separate bias term needed
 
 
-
-    # ------------------------------------------------------------------
-    # Average over historical days and Add noise
-    # ------------------------------------------------------------------
-    noise = sample_discrete_laplace(rng=rng,q=q,size=(n_states, n_time_steps),)
-    raw_lambda = (daily_arrivals.sum(axis=0) + noise) / n_days
-
-    # ------------------------------------------------------------------
-    # Non-negative plug-in estimator
-    # ------------------------------------------------------------------
-    lambda_hat = np.maximum(raw_lambda,0.0)
-
-    projection_error = np.maximum(-raw_lambda,0.0)
-
-    # ------------------------------------------------------------------
-    # Estimator covariance
-    # ------------------------------------------------------------------
+    # ---- covariances, evaluated at the estimate actually used ----
     Sigma_lambda = [
-        np.diag(lambda_hat[:, t]) / n_days
-        + noise_variance / n_days**2 * np.eye(n_states)
+        np.diag(lambda_hat[:, t]) / n_days + noise_variance / n_days**2 * np.eye(n_states)
         for t in range(n_time_steps)
     ]
+    Sigma_poisson = [np.diag(lambda_hat[:, t]) for t in range(n_time_steps)]
+    Sigma_tilde_a = [Sigma_poisson[t] + Sigma_lambda[t] for t in range(n_time_steps)]
 
-    # ------------------------------------------------------------------
-    # Future Poisson covariance
-    # ------------------------------------------------------------------
-    Sigma_poisson = [
-        np.diag(lambda_hat[:, time_index])
-        for time_index in range(n_time_steps)
-    ]
-
-    # ------------------------------------------------------------------
-    # Predictive covariance
-    # ------------------------------------------------------------------
-    Sigma_tilde_a = [
-        Sigma_poisson[time_index]+ Sigma_lambda[time_index]
-        for time_index in range(n_time_steps)
-    ]
-
-    return (
-        lambda_hat,
-        states,
-        Sigma_tilde_a,
-        Sigma_poisson,projection_error
-    )
+    return lambda_hat, states, Sigma_tilde_a, Sigma_poisson, projection_error
 
 
 # ============================================================================

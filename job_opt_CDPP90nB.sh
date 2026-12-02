@@ -1,10 +1,10 @@
 #!/bin/sh
 #BSUB -q hpc   # a queue to submit job to: hpc / gpua100 / gpuv100...
-#BSUB -J CDPnB_P90
+#BSUB -J CDPnB5
 #BSUB -n 1
 #BSUB -R "span[hosts=1]"
-#BSUB -R "rusage[mem=200GB]"
-#BSUB -M 200GB  ##400GB
+#BSUB -R "rusage[mem=32GB]"
+#BSUB -M 32GB  ##400GB
 ### wall-time 24 hr
 #BSUB -W 30:00
 
@@ -27,7 +27,7 @@ set -e
 # 3651 3747 3846 3855 3912 4012 4038 4120 4238 4327 4820
 # 4873 4876 5000 5100 5150 6122 6450 6710 6825 6840 
 # 7834 9650 36511 36522 47336 47895 51234 63205 71785 627282
-SEEDS_train=(1043 1044 1045 1046 1222 1224 1226 1228 1230 1235 1240 1500 1550 1600 1650 3157 3333 3444 3465 3581 3651 3747 3846 3855 3912 4012 4038 4120 4238 4327 4820 4873 4876 5000 5100 5150 6122 6450 6710 6825 6840 7834 9650 36511 36522 47336 47895 51234 63205 71785 627282)
+SEEDS_train=(7834 9650 36511 36522 47336 47895 51234 63205 71785 627282)
 EPS_LIST=(8.0 4.0 2.0 1.0 0.5)
 
 # for SEED in "${SEEDS_train[@]}"; do
@@ -50,6 +50,8 @@ for SEED in "${SEEDS_train[@]}"; do
     for EPS in "${EPS_LIST[@]}"; do
         echo "=== seed ${SEED}, eps ${EPS} ==="
         i=0
+
+        python -u src/SOC_deviation_model.py --scale 100 --eps ${EPS} --DP CDPnB --seed ${SEED}
 
         for S in "${SEEDS_test[@]}"; do
             echo "=== seed ${SEED}, eps ${EPS}, test ${i} ==="

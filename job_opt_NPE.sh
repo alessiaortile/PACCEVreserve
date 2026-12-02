@@ -3,8 +3,8 @@
 #BSUB -J NPE
 #BSUB -n 1
 #BSUB -R "span[hosts=1]"
-#BSUB -R "rusage[mem=200GB]"
-#BSUB -M 200GB  ##400GB
+#BSUB -R "rusage[mem=32GB]"
+#BSUB -M 32GB  ##400GB
 ### wall-time 24 hr
 #BSUB -W 30:00
 
@@ -26,7 +26,7 @@ module load gurobipy/gurobi-12.0.1-python-3.11.9
 
 SEEDS_test=(2718 3141 4096 5381 6029 7919 8191 9973 10007 12345 20240 31337 42424 65537)
 
-#python -u src/SOC_deviation_model_NPE.py --scale 100 
+python -u src/SOC_deviation_model_NPE.py --scale 100 
 
 i=0
 for S in "${SEEDS_test[@]}"; do

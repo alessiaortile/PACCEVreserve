@@ -230,7 +230,30 @@ def build_active_states(status, lam, T):
                 Reach[(t, k, j)] = reach
 
     return Mactive, Reach
+def extend_charge_fraction(u, z, y, status):
+    """u[i,t] = z/(y+z) is undefined where the nominal mass is 0 (set to 0 above).
+    For interior states without nominal mass, use the mass-weighted mean fraction of
+    the interior states at the same time. Boundary states keep their forced values."""
+    n = z + y
+    interior = np.array([c > 0 and s > 0 for c, s in status])
+    u_ext, last = u.copy(), 0.5
+    for t in range(u.shape[1]):
+        has = interior & (n[:, t] > 1e-9)
+        if has.any():
+            last = np.average(u[has, t], weights=n[has, t])
+        u_ext[interior & ~has, t] = last
+    return u_ext
 
+
+def transition_matrix(u_t, status, next_charge, next_slack):
+    n_states = len(status)
+    B = np.zeros((n_states, n_states))
+    for i, (c, s) in enumerate(status):
+        for j in next_charge.get((c, s), []):
+            B[i, j] = u_t[j]
+        for j in next_slack.get((c, s), []):
+            B[i, j] = 1.0 - u_t[j]
+    return B
 
 def simulate_single_path(
         arrivals,
@@ -374,53 +397,19 @@ def simulate_single_path(
 
     delta_a = arrivals - lam 
 
-    missing_policy_entries = [(j,k) for j in range(len(status)) for k in range(T) if arrivals[j,k] > 0 and (k,j) not in active_arrivals]
-    Mz_miss = {}
-    My_miss = {}
-    for j,k in missing_policy_entries:
-        i = j
-        for t in range(k, T):
-            if (t,k,j,i) not in Mz and (t,k,j,i) not in My:
-                if status[i][0] > 0:
-                    i_ch =  status.index((status[i][0]-1, status[i][1])) 
-                else:
-                    i_ch = None
-                if status[i][1] > 0:
-                    i_wait = status.index((status[i][0], status[i][1]-1)) 
-                else:
-                    i_wait = None
-                
+    # arrivals in states that have no policy (estimated rate 0)
+    a_miss = np.where((lam <= 0) & (arrivals > 0), arrivals, 0.0)
+    u_ext = extend_charge_fraction(u, z, y, status)
 
-                if p_bup[int(t*dt)] > 5 * p_bdown[int(t*dt)]:
-                   if i_wait is not None:
-                       My_miss[(t,k,j,i_wait)] = 1
-                       i = i_wait
-                       if i_ch is not None:
-                           Mz_miss[(t,k,j,i_ch)] = 0
-                   else:
-                       if i_ch is not None:
-                           Mz_miss[(t,k,j,i_ch)] = 1
-                       i = i_ch
-                else:
-                    if i_ch is not None:
-                        Mz_miss[(t,k,j,i_ch)] = 1.0
-                        if i_wait is not None:
-                            My_miss[(t,k,j,i_wait)] = 0
-                        i = i_ch
-                    else:
-                        if i_wait is not None:
-                            My_miss[(t,k,j,i_wait)] = 1
-                        i = i_wait
-                if i is None:
-                    #print(f"No next state for {status[j]} at time {t}, skipping further updates")
-                    break
-
-    for (t, k, j, i), val in Mz_miss.items():
-        Mz_by_tk[(t, k)].append((j, i, val))
-
-    for (t, k, j, i), val in My_miss.items():
-        My_by_tk[(t, k)].append((j, i, val))
-
+    z_m = np.zeros((n_states, T))
+    y_m = np.zeros((n_states, T))
+    n_m = np.zeros(n_states)
+    for t in range(T):
+        if t > 0:
+            n_m = transition_matrix(u_ext[:, t - 1], status, next_charge, next_slack) @ n_m
+        n_m = n_m + a_miss[:, t]
+        z_m[:, t] = u_ext[:, t] * n_m
+        y_m[:, t] = (1.0 - u_ext[:, t]) * n_m
 
     neg_z=[]
     neg_y=[]
@@ -429,6 +418,9 @@ def simulate_single_path(
 
         z_real = z_bar[:, t].copy()
         y_real = y_bar[:, t].copy()
+
+        z_real += z_m[:, t]
+        y_real += y_m[:, t]
 
         for k in range(t+1):
 
