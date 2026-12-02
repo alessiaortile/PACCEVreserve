@@ -103,7 +103,7 @@ def read_one(path: Path, target: float) -> tuple[dict, np.ndarray, np.ndarray]:
     bid_hourly = (df["bid_up"] + df["bid_down"]).to_numpy(dtype=float)  # per hour
     scalars = {
         "objective_value": float(df["net_profit_mean"].mean()),
-        "empirical_feasibility": float(df["p90_success_rate"].mean()),
+        "empirical_feasibility": float(hourly[bid_hourly > ZERO_BID_TOL].mean()),
         "worst_hour_success": float(hourly.min()),
         "hours_below_target": int((hourly < target).sum()),
         "total_bid_kw": float((df["bid_up"] + df["bid_down"]).sum()),
@@ -298,7 +298,7 @@ LABELS = {
     "NPE": "NPE",
     "LDP": "Delay", "Oracle": "Oracle",
 }
-METHOD_ORDER = ["NPE","CDP90",  "LDP", "Oracle" ] #"Oracle",
+METHOD_ORDER = ["NPE","CDP90", "Oracle" ] #"Oracle",
 
 
 def set_style():
@@ -345,6 +345,8 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
         ("objective_value", "Profit", "[€/day]", True),
         ("empirical_feasibility", "Success", "[%]", False),
     ]
+
+    WH = "worst_hour_success"
     methods = [m for m in METHOD_ORDER if m in set(agg["method"])]
     eps_x = {e: i for i, e in enumerate(sorted(eps_list, reverse=True))}
 
@@ -369,8 +371,14 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
         NPE = ref[ref["method"] == "NPE"]
         if not NPE.empty:
             ax.axhline(float(NPE.iloc[0][f"{metric}_mean"]) * scale,
-                       color=COLORS["NPE"], ls="-.", lw=1.5, label="NPE")
-
+                       color=COLORS["NPE"], ls="-", lw=1.5, label="NPE")
+        
+        if metric == "empirical_feasibility" and f"{WH}_mean" in agg.columns:
+            for ref_df, ref_m in ((oracle, "Oracle"), (NPE, "NPE")):
+                if not ref_df.empty:
+                    print(f"Plotting worst-hour success for {ref_m}: {ref_df[f'{WH}_mean'].to_numpy()}")
+                    ax.axhline(float(ref_df.iloc[0][f"{WH}_mean"]) * scale,
+                                color=COLORS[ref_m], ls="-.", lw=1.5, alpha=0.8)
         npv = ref[ref["method"] == "CDP90"]
         if not npv.empty:
             ax.axhline(float(npv.iloc[0][f"{metric}_mean"]) * scale,
@@ -378,16 +386,27 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
         use_log = log and can_norm and not pct_oracle
         for m in methods:
             sub = agg[(agg["method"] == m) & (agg["eps"].isin(eps_x))].sort_values("eps", ascending=False)
+
             if sub.empty:
                 continue
             x = [eps_x[e] for e in sub["eps"]]
             y = sub[f"{metric}_mean"].to_numpy() * scale
-            ax.plot(x, y, color=COLORS[m], marker=MARKERS[m], ms=3, lw=1, label=LABELS[m])
+            ax.plot(x, y, color=COLORS[m], marker=MARKERS[m], ms=3, lw=1.5, label=LABELS[m])
             draw_bands(ax, x, y,
                        z * sub[f"{metric}_noise_std"].to_numpy() * scale,
                        z * sub[f"{metric}_test_std"].to_numpy() * scale,
                        COLORS[m], log=use_log,
                        ymax=100.0 if metric == "empirical_feasibility" else None)
+            
+            if metric == "empirical_feasibility" and f"{WH}_mean" in sub.columns:
+                print(f"Plotting worst-hour success for {m}: {sub[f'{WH}_mean'].to_numpy()}")
+                ax.plot(x, sub[f"{WH}_mean"].to_numpy() * scale, color=COLORS[m],
+                        marker=MARKERS[m], ms=4, mfc="white", ls="-.", lw=1.5)
+                draw_bands(ax, x, sub[f"{WH}_mean"].to_numpy() * scale,
+                           z * sub[f"{WH}_noise_std"].to_numpy() * scale,
+                           z * sub[f"{WH}_test_std"].to_numpy() * scale,
+                           COLORS[m], log=use_log,
+                           ymax=100.0 if metric == "empirical_feasibility" else None)
 
         ax.set_ylabel(f"{name} {unit}")
         ax.grid(True, alpha=0.3, ls="--")
@@ -402,8 +421,15 @@ def plot_comparison(agg, out_dir, eps_list, z, pct_oracle, log):
     for ax, tag in zip(axes, ["(a)", "(b)"]): #, "(c)"
         ax.text(0.02, 0.1, tag, transform=ax.transAxes, va="top", fontweight="bold", fontsize=14)
 
+    style_handles = [
+        Line2D([0], [0], color="0.3", ls="-", marker="o", ms=3, lw=1.5,
+               label="Mean over hours with bid"),
+        Line2D([0], [0], color="0.3", ls="-.", marker="o", ms=4, mfc="white", lw=1.5,
+               label="Worst hour"),
+    ]
     h, l = axes[0].get_legend_handles_labels()
-    fig.legend(h + band_handles(z), l + [x.get_label() for x in band_handles(z)],
+    extra = band_handles(z) + style_handles
+    fig.legend(h + extra, l + [x.get_label() for x in extra],
                loc="upper center", ncol=3, bbox_to_anchor=(0.512, 1.02), frameon=False,
                fontsize=10.5)
     fig.align_ylabels(axes)
@@ -894,25 +920,37 @@ def main() -> None:
     agg = aggregate_scalars(per_run, args.target)
     hourly_agg = aggregate_hourly(hourly, args.target)
 
+
+    # worst hour = minimum over hours (with a positive bid) of the hourly mean success
+    pos = hourly_agg[hourly_agg["bid_mean"] > ZERO_BID_TOL]
+    idx = pos.groupby(["method", "eps"])["success_mean"].idxmin()
+    wh = (pos.loc[idx, ["method", "eps", "hour", "success_mean", "noise_std", "test_std"]]
+            .rename(columns={"hour": "worst_hour_idx",
+                            "success_mean": "worst_hour_success_mean",
+                            "noise_std": "worst_hour_success_noise_std",
+                            "test_std": "worst_hour_success_test_std"}))
+    agg = (agg.drop(columns=[c for c in agg.columns if c.startswith("worst_hour_success_")])
+            .merge(wh, on=["method", "eps"], how="left"))
+
     per_seed_fail, fail_summary = seed_failure_counts(hourly, args.target)
     per_seed_fail.to_csv(out_dir / "per_seed_hours_failed.csv", index=False)
     fail_summary.to_csv(out_dir / "seed_failure_counts.csv", index=False)
 
-    print(f"\n=== Noise seeds missing the {args.target:.0%} target: "
-          f"#seeds failing / #seeds (mean hours failed) ===")
-    fs = fail_summary.copy()
-    fs["cell"] = fs.apply(lambda r: f"{r.seeds_with_failure}/{r.n_seeds} "
-                                    f"({r.mean_hours_failed:.1f}h)", axis=1)
-    w = fs.pivot(index="method", columns="eps", values="cell")
-    w = w[sorted(w.columns, reverse=True)]
-    w.columns = [eps_label(e) for e in w.columns]
-    print(w.to_string())
+    # print(f"\n=== Noise seeds missing the {args.target:.0%} target: "
+    #       f"#seeds failing / #seeds (mean hours failed) ===")
+    # fs = fail_summary.copy()
+    # fs["cell"] = fs.apply(lambda r: f"{r.seeds_with_failure}/{r.n_seeds} "
+    #                                 f"({r.mean_hours_failed:.1f}h)", axis=1)
+    # w = fs.pivot(index="method", columns="eps", values="cell")
+    # w = w[sorted(w.columns, reverse=True)]
+    # w.columns = [eps_label(e) for e in w.columns]
+    # print(w.to_string())
 
-    print("\n=== Histogram: number of seeds failing in exactly k hours ===")
-    hist_cols = [c for c in fail_summary.columns if c.endswith("h_failed")]
-    print(fail_summary[["method", "eps", "n_seeds"] + hist_cols]
-          .sort_values(["method", "eps"], ascending=[True, False])
-          .to_string(index=False))
+    # print("\n=== Histogram: number of seeds failing in exactly k hours ===")
+    # hist_cols = [c for c in fail_summary.columns if c.endswith("h_failed")]
+    # print(fail_summary[["method", "eps", "n_seeds"] + hist_cols]
+    #       .sort_values(["method", "eps"], ascending=[True, False])
+    #       .to_string(index=False))
 
     per_run.to_csv(out_dir / "per_run_scalars.csv", index=False)
     hourly.to_csv(out_dir / "per_run_hourly.csv", index=False)
@@ -922,26 +960,26 @@ def main() -> None:
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", 50)
 
-    print("\nCell format: mean (±std from privacy noise / ±std from future days)")
-    tables = [
-        ("Objective value [EUR/day]", "objective_value", 1.0, "{:.0f}"),
-        ("Mean bid success probability [%]", "empirical_feasibility", 100.0, "{:.1f}"),
-        ("Worst-hour success probability [%]", "worst_hour_success", 100.0, "{:.1f}"),
-        ("Hours below target [count]", "hours_below_target", 1.0, "{:.1f}"),
-        ("Total bid volume [MW]", "total_bid_kw", 1.0, "{:.1f}"),
-        ("Negative flow [% of 90*24]", "negative_flow_pct", 1.0, "{:.2f}"),
-    ]
-    for title, metric, scale, fmt in tables:
-        if metric == "negative_flow_pct":
-            a = agg[agg["method"].isin(NEG_FLOW_METHODS)]
-            if a[f"{metric}_mean"].isna().all():
-                continue
-            t = pm_table(a, metric, scale, fmt)
-        else:
-            t = pm_table(agg, metric, scale, fmt)
-        print(f"\n=== {title} ===")
-        print(t.to_string())
-        t.to_csv(out_dir / f"table_{metric}.csv")
+    # print("\nCell format: mean (±std from privacy noise / ±std from future days)")
+    # tables = [
+    #     ("Objective value [EUR/day]", "objective_value", 1.0, "{:.0f}"),
+    #     ("Mean bid success probability [%]", "empirical_feasibility", 100.0, "{:.1f}"),
+    #     ("Worst-hour success probability [%]", "worst_hour_success", 100.0, "{:.1f}"),
+    #     ("Hours below target [count]", "hours_below_target", 1.0, "{:.1f}"),
+    #     ("Total bid volume [MW]", "total_bid_kw", 1.0, "{:.1f}"),
+    #     ("Negative flow [% of 90*24]", "negative_flow_pct", 1.0, "{:.2f}"),
+    # ]
+    # for title, metric, scale, fmt in tables:
+    #     if metric == "negative_flow_pct":
+    #         a = agg[agg["method"].isin(NEG_FLOW_METHODS)]
+    #         if a[f"{metric}_mean"].isna().all():
+    #             continue
+    #         t = pm_table(a, metric, scale, fmt)
+    #     else:
+    #         t = pm_table(agg, metric, scale, fmt)
+    #     print(f"\n=== {title} ===")
+    #     print(t.to_string())
+    #     t.to_csv(out_dir / f"table_{metric}.csv")
 
     if not args.no_plots:
         set_style()

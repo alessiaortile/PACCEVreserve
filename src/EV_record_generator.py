@@ -244,10 +244,10 @@ def build_DPevent_records(
     # --- simulate a continuous timeline -----------------------------------
     # Warm-up days so that delayed announcements spilling over from the
     # previous day are present on the first recorded day.
-    warmup = int(np.ceil(L / n_time_steps))
+    #warmup = int(np.ceil(L / n_time_steps))
     announced = np.zeros((days, n_time_steps, n_states), dtype=np.int32)
 
-    for day in range(-warmup, days):
+    for day in range(0, days):
         arrivals = rng.poisson(lam)                       # (n_states, T)
         s_idx, t_idx = np.nonzero(arrivals)
         counts = arrivals[s_idx, t_idx]
@@ -256,14 +256,31 @@ def build_DPevent_records(
         if ev_s.size == 0:
             continue
 
-        d0 = rng.choice(L + 1, size=ev_s.size, p=pmf)
-        d = np.minimum(d0, slacks[ev_s])                  # never violate deadline
-        new_s = shift[ev_s, d]                            # (tau_r, tau_s - d)
-        t_abs = day * n_time_steps + ev_t + d             # announcement step
+        # d0 = rng.choice(L + 1, size=ev_s.size, p=pmf)
+        # d = np.minimum(d0, slacks[ev_s])                  # never violate deadline
+        # new_s = shift[ev_s, d]                            # (tau_r, tau_s - d)
+        # t_abs = day * n_time_steps + ev_t + d             # announcement step
 
-        keep = (t_abs >= 0) & (t_abs < days * n_time_steps)
-        ann_day, ann_t = np.divmod(t_abs[keep], n_time_steps)  # day, step of announcement
-        np.add.at(announced, (ann_day, ann_t, new_s[keep]), 1)
+        # keep = (t_abs >= 0) & (t_abs < days * n_time_steps)
+        # ann_day, ann_t = np.divmod(t_abs[keep], n_time_steps)  # day, step of announcement
+        # np.add.at(announced, (ann_day, ann_t, new_s[keep]), 1)
+
+        d0 = rng.choice(L + 1, size=ev_s.size, p=pmf)
+        d = np.minimum(d0, slacks[ev_s])  
+        new_s = shift[ev_s, d]  
+        keep = (ev_t + d) < n_time_steps
+        np.add.at(announced, (day, ev_t[keep] + d[keep], new_s[keep]), 1)
+        #print(f"Day {day}: {np.sum(keep)} / {ev_s.size} announcements within the day")                          # (tau_r, tau_s - d)
+        
+        # room = n_time_steps - ev_t -1
+        # d0 = rng.choice(L + 1, size=ev_s.size, p=pmf)
+        # d = np.minimum(d0, np.minimum(slacks[ev_s], room))  
+        # new_s = shift[ev_s, d]  
+        # t_abs = day * n_time_steps + ev_t + d             
+        # ann_day, ann_t = np.divmod(t_abs, n_time_steps)
+        # if day != ann_day.mean():
+        #     raise ValueError(f"Announcement day {ann_day.max()} exceeds current day {day}.")
+        # np.add.at(announced, (ann_day, ann_t, new_s), 1)
 
     return announced
 

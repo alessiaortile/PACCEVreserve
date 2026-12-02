@@ -337,8 +337,10 @@ def arrival_bias_propagation(status,T,lam,z,y,eps,next_charge,next_slack,
 
     return bid_up, bid_down
 
-def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, real_price,
-                    dt, n, T, H, p_rate, lic_path,eps,real_lam,DP, beta=0.1):
+def cooptimization(lam, bias, sigma, status, flex_state, price_up, price_down, real_price,
+                   dt, n, T, H, p_rate, lic_path, eps, real_lam, DP, beta=0.1,
+                   presolve=False, off_hours=()):
+    off_hours = set(off_hours)
     """
     Solve the robust EV charging and reserve co-optimization problem.
 
@@ -676,32 +678,66 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
     #         bias_margin_down[t] += bias[j, k] * sens_down[t, k, j]
 
     # SOC feasibility (55new): mean reserve shifted by the bias margin
-    for h in range(H):
-        kappa = kappa_h[h]
-        for t in T_h[h]:
-            m.addConstr(
-                r_up[t] #- p_rate * bias_margin_up[t]
-                - p_rate * kappa * tau[h, t, "up"]
-                >= b_up[h] + 0.2 * b_down[h],
-                name=f"upward_reserve_feasibility_h{h}_t{t}",
-            )
-            m.addConstr(
-                r_down[t] #- p_rate * bias_margin_down[t]
-                - p_rate * kappa * tau[h, t, "down"]
-                >= b_down[h],
-                name=f"downward_reserve_feasibility_h{h}_t{t}",
-            )
+    # for h in range(H):
+    #     kappa = kappa_h[h]
+    #     for t in T_h[h]:
+    #         m.addConstr(
+    #             r_up[t] #- p_rate * bias_margin_up[t]
+    #             - p_rate * kappa * tau[h, t, "up"]
+    #             >= b_up[h] + 0.2 * b_down[h],
+    #             name=f"upward_reserve_feasibility_h{h}_t{t}",
+    #         )
+    #         m.addConstr(
+    #             r_down[t] #- p_rate * bias_margin_down[t]
+    #             - p_rate * kappa * tau[h, t, "down"]
+    #             >= b_down[h],
+    #             name=f"downward_reserve_feasibility_h{h}_t{t}",
+    #         )
 
+    if presolve:
+        # bids fixed to zero, slack per hour, minimise total slack
+        s_up = m.addVars(H, lb=0, name="slack_up")
+        s_dn = m.addVars(H, lb=0, name="slack_down")
+        for h in range(H):
+            kappa = kappa_h[h]
+            m.addConstr(b_up[h] == 0, name=f"b_up_zero_h{h}")
+            m.addConstr(b_down[h] == 0, name=f"b_down_zero_h{h}")
+            for t in T_h[h]:
+                m.addConstr(r_up[t] - p_rate * kappa * tau[h, t, "up"] + s_up[h] >= 0,
+                            name=f"pre_up_h{h}_t{t}")
+                m.addConstr(r_down[t] - p_rate * kappa * tau[h, t, "down"] + s_dn[h] >= 0,
+                            name=f"pre_down_h{h}_t{t}")
+        m.setObjective(gp.quicksum(s_up[h] + s_dn[h] for h in range(H)), GRB.MINIMIZE)
+    else:
+        for h in range(H):
+            kappa = kappa_h[h]
+            if h in off_hours:
+                m.addConstr(b_up[h] == 0, name=f"b_up_off_h{h}")
+                m.addConstr(b_down[h] == 0, name=f"b_down_off_h{h}")
+                continue                                  # no reliability constraint
+            for t in T_h[h]:
+                m.addConstr(r_up[t] - p_rate * kappa * tau[h, t, "up"]
+                            >= b_up[h] + 0.2 * b_down[h],
+                            name=f"upward_reserve_feasibility_h{h}_t{t}")
+                m.addConstr(r_down[t] - p_rate * kappa * tau[h, t, "down"]
+                            >= b_down[h],
+                            name=f"downward_reserve_feasibility_h{h}_t{t}")
+        objective = gp.quicksum(
+            price_up[h] * b_up[h] + price_down[h] * b_down[h] for h in range(H)
+        ) - gp.quicksum(
+            real_price[t] * z_bar[i, t] * p_rate * dt
+            for t in range(T) for i in range(len(status)))
+        m.setObjective(objective, GRB.MAXIMIZE)
 
 
     # Objective, 
-    objective = gp.quicksum(
-        price_up[h] * b_up[h] + price_down[h] * b_down[h] for h in range(H)
-    ) - gp.quicksum(
-        real_price[t] * z_bar[i, t] * p_rate*dt for t in range(T) for i in range(len(status))
-    )
+    # objective = gp.quicksum(
+    #     price_up[h] * b_up[h] + price_down[h] * b_down[h] for h in range(H)
+    # ) - gp.quicksum(
+    #     real_price[t] * z_bar[i, t] * p_rate*dt for t in range(T) for i in range(len(status))
+    # )
  
-    m.setObjective(objective, GRB.MAXIMIZE)
+    # m.setObjective(objective, GRB.MAXIMIZE)
 
     m.setParam("DualReductions", 0)
     print("NumBinVars:", m.NumBinVars)
@@ -710,6 +746,19 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
     print("NumQConstrs:", m.NumQConstrs)
     print("NumConstrs:", m.NumConstrs)
     m.optimize()
+
+    if presolve:
+        if m.status != GRB.OPTIMAL:
+            return None
+        return {h: s_up[h].X + s_dn[h].X for h in range(H)}
+
+    if m.status == GRB.INFEASIBLE:
+        m.computeIIS()
+        names = [c.ConstrName for c in m.getConstrs() if c.IISConstr]
+        names += [q.QCName for q in m.getQConstrs() if q.IISQConstr]
+        from collections import Counter
+        print(Counter(n.split('_t')[0].split('_h')[0] for n in names))   # constraint families
+        print(names[:30])
 
     if m.status == GRB.INFEASIBLE or m.status == GRB.UNBOUNDED:
         return None, None, None, None, None, None, None, None, None
@@ -728,10 +777,6 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
     tau_up= {(int(t*dt), t, "up"): tau[int(t*dt), t, "up"].X for t in range(T)}
     tau_down = {(int(t*dt), t, "down"): tau[int(t*dt), t, "down"].X for t in range(T)}
 
-    # check_phantom_evs(lam, bias, real_lam, dt, hours=(1, 2, 3, 14, 15, 17))
-    # check_margin_routing(sens_up, bias, lam, bias_margin_up, p_rate, dt, hours=(1, 2, 3, 14, 15, 17))
-    # check_margin_routing(sens_down, bias, lam, bias_margin_down, p_rate, dt, hours=(1, 2, 3, 14, 15, 17))
-
     print("tau_up:", tau_up)
     print("tau_down:", tau_down)
     print("qexpress_up:", [qexpr_up[t].getValue() for t in range(T)])
@@ -743,62 +788,6 @@ def cooptimization(lam,bias,sigma, status, flex_state, price_up, price_down, rea
 
 
     return z, y, bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol
-
-
-
-# =====================================================================
-# Check 1: phantom EVs (run outside cooptimization, right after the CDP
-# estimate). lam_hat, bias: (n_states, T) from estimate_arrival_rate_cdp;
-# lam_true: (n_states, T) true rates used to generate the data.
-# =====================================================================
-def check_phantom_evs(lam_hat, bias, lam_true, dt, hours=(1, 2, 3, 14, 15, 17)):
-    lam_bar = lam_hat - bias                      # unprojected (unbiased) estimate
-    for h in hours:
-        ts = [t for t in range(lam_hat.shape[1]) if int(t * dt) == h]
-        est = lam_hat[:, ts].sum()
-        unb = lam_bar[:, ts].sum()
-        true = lam_true[:, ts].sum()
-        bias_sum = bias[:, ts].sum()
-        n_pos = int((lam_hat[:, ts] > 0).sum())
-        n_clip = int((bias[:, ts] > 0).sum())
-        print(f"hour {h:2d}: sum lam_true={true:6.2f}  sum lam_hat={est:6.2f} sum bias={bias_sum:6.2f} "
-              f"sum lam_bar={unb:6.2f}  phantom={est - true:+6.2f}  "
-              f"#states>0={n_pos}  #clipped={n_clip}")
-
-
-# =====================================================================
-# Check 2: is the bias margin being routed away? Paste at the end of
-# cooptimization, after m.optimize() (it uses the local variables there).
-# =====================================================================
-def check_margin_routing(sens_up, bias, lam, bias_margin_up, p_rate, dt,
-                         hours=(1, 2, 3, 14, 15, 17), small=0.5):
-    """
-    For each hour compares:
-      - the bias margin actually used, p_rate * sum sens * b
-      - the phantom contribution of small positive estimates, p_rate * sum sens * lam_hat
-      - the average sensitivity of clipped columns vs small-positive columns.
-    If clipped columns have much lower sensitivity than small-positive ones,
-    the optimizer is routing the offset where it does not count.
-    """
-    for h in hours:
-        margin, phantom = 0.0, 0.0
-        s_clip, s_pos = [], []
-        for (t, k, j), expr in sens_up.items():
-            if int(t * dt) != h:
-                continue
-            s = expr.getValue()
-            if bias[j, k] > 0:
-                s_clip.append(s)
-                margin += p_rate * s * bias[j, k]
-            elif 0 < lam[j, k] < small:
-                s_pos.append(s)
-                phantom += p_rate * s * lam[j, k]
-        used = sum(bias_margin_up[t].getValue() for t in range(len(bias_margin_up))
-                   if int(t * dt) == h) * p_rate
-        print(f"hour {h:2d}: margin used={used:8.2f}  (recomputed {margin:8.2f})  "
-              f"phantom reserve from small lam_hat={phantom:8.2f}  "
-              f"mean sens clipped={np.mean(s_clip) if s_clip else float('nan'):.3f}  "
-              f"mean sens small-positive={np.mean(s_pos) if s_pos else float('nan'):.3f}")
 
 # Inside cooptimization, after m.optimize():
 #   check_margin_routing(sens_up, bias, lam, bias_margin_up, p_rate, dt)
@@ -899,6 +888,18 @@ def error_log(lam, real_lam, sigma, status, T):
     for t in range(T):
         print(f"Flex mass at t={t}: {flex_hat if T == 1 else np.sum(lam[flex_state, t])}, "
               f"{np.sum(real_lam[flex_state, t])}")
+
+def cooptimization_preprocessed(lam, bias, sigma, status, flex_state, price_up, price_down,
+                                real_price, dt, n, T, H, p_rate, lic_path, eps, real_lam, DP,
+                                beta=0.1, tol=1e-6):
+    args = (lam, bias, sigma, status, flex_state, price_up, price_down, real_price,
+            dt, n, T, H, p_rate, lic_path, eps, real_lam, DP)
+    slack = cooptimization(*args, beta=beta, presolve=True)
+    if slack is None:
+        raise RuntimeError("Pre-solve failed: infeasibility is not caused by the reliability constraints")
+    off = sorted(h for h, s in slack.items() if s > tol)
+    print(f"Hours switched off (zero bid): {off}")
+    return cooptimization(*args, beta=beta, off_hours=off)
 
 if __name__ == "__main__":
 
@@ -1065,9 +1066,14 @@ if __name__ == "__main__":
     flex_state = [i for i, (charge, slack) in enumerate(status) if charge > 0 and slack > 0]
     beta = 0.1 
 
-    z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization(
-        lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
+    # z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization(
+    #     lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
+    # )
+
+    z,y,bid_up, bid_down, bid_rev, r_up_x, r_down_x, Mz_sol, My_sol = cooptimization_preprocessed(
+         lam, projection_error, sigma,status, flex_state, price_bup, price_bdown, price_el, dt, n, T, H, p_rate, lic_path,eps, real_lam=real_lam, DP=DP, beta=beta
     )
+
 
     # f_up, f_dn, joint = true_success(z, y, bid_up, bid_down, Mz_sol, My_sol,
     #                              lam, real_lam, flex_state, p_rate, dt, T)
